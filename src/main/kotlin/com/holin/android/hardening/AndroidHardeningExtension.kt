@@ -563,6 +563,7 @@ open class RuntimeProtectionSpec @Inject constructor(objects: ObjectFactory) {
     val candidateStrings: SetProperty<String> = objects.setProperty(String::class.java).convention(emptySet())
     val excludedStrings: MapProperty<String, String> = objects.mapProperty(String::class.java, String::class.java).convention(emptyMap())
     val adaptTextViewResourceSetters: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
+    val adaptToastResourceCalls: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
     val assetPaths: SetProperty<String> = objects.setProperty(String::class.java).convention(emptySet())
     val assetReaders: SetProperty<String> = objects.setProperty(String::class.java).convention(emptySet())
     val minimumAssetCoverage: Property<Double> = objects.property(Double::class.java).convention(0.0)
@@ -570,7 +571,7 @@ open class RuntimeProtectionSpec @Inject constructor(objects: ObjectFactory) {
     fun images(action: Action<in RuntimeImagesSpec>) = action.execute(images)
     fun policy() = com.holin.android.hardening.runtime.RuntimeProtectionPolicy(strings.get(), minimumStringCoverage.get(),
         assetPaths.get(), assetReaders.get(), minimumAssetCoverage.get(), images.policy(), requiredStrings.get(), candidateStrings.get(),
-        excludedStrings.get(), adaptTextViewResourceSetters.get())
+        excludedStrings.get(), adaptTextViewResourceSetters.get(), adaptToastResourceCalls.get())
 }
 
 open class RuntimeImagesSpec @Inject constructor(objects: ObjectFactory) {
@@ -578,7 +579,8 @@ open class RuntimeImagesSpec @Inject constructor(objects: ObjectFactory) {
     val includes: SetProperty<String> = objects.setProperty(String::class.java).convention(setOf("drawable/*"))
     val excludes: SetProperty<String> = objects.setProperty(String::class.java).convention(emptySet())
     val minimumCoverage: Property<Double> = objects.property(Double::class.java).convention(0.0)
-    fun policy() = com.holin.android.hardening.runtime.RuntimeImagePolicy(enabled.get(), includes.get(), excludes.get(), minimumCoverage.get())
+    val adaptCodeReaders: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
+    fun policy() = com.holin.android.hardening.runtime.RuntimeImagePolicy(enabled.get(), includes.get(), excludes.get(), minimumCoverage.get(), adaptCodeReaders.get())
 }
 
 open class NativeLibrariesSpec @Inject constructor(objects: ObjectFactory) {

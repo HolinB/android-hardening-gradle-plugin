@@ -11,13 +11,15 @@ data class OwnedArtifactInventory(
     val ownedDescriptors: Set<String>,
     val ordinaryOwnedResources: Map<OwnedResourceKey, OwnedResourceLocation>,
     val hardenedOwnedResources: Map<OwnedResourceKey, OwnedResourceLocation>,
+    val noTransformableResources: Boolean = false,
 ) {
     init {
         require(ownedModules.isNotEmpty()) { "owned artifact inventory modules must not be empty" }
         require(ownedDescriptors.isNotEmpty()) { "owned artifact descriptors must not be empty" }
         require(ownedDescriptors.all(OWNED_DESCRIPTOR::matches)) { "owned artifact descriptors must be exact" }
-        require(ordinaryOwnedResources.isNotEmpty() && ordinaryOwnedResources.keys == hardenedOwnedResources.keys) {
-            "ordinary and hardened owned resource keys must be identical and nonempty"
+        require(ordinaryOwnedResources.keys == hardenedOwnedResources.keys &&
+            if (noTransformableResources) ordinaryOwnedResources.isEmpty() else ordinaryOwnedResources.isNotEmpty()) {
+            "ordinary and hardened owned resource keys must match their explicit transformable state"
         }
         ordinaryOwnedResources.forEach { (key, ordinary) ->
             val hardened = hardenedOwnedResources.getValue(key)
@@ -26,13 +28,14 @@ data class OwnedArtifactInventory(
             }
         }
         OwnedArtifactAnalysisRequest(
-            ordinaryAab = PLACEHOLDER,
-            hardenedAab = PLACEHOLDER,
-            ordinaryUniversalApk = PLACEHOLDER,
-            hardenedUniversalApk = PLACEHOLDER,
-            ownedDescriptors = ownedDescriptors,
-            ordinaryOwnedResources = ordinaryOwnedResources,
-            hardenedOwnedResources = hardenedOwnedResources,
+            PLACEHOLDER,
+            PLACEHOLDER,
+            PLACEHOLDER,
+            PLACEHOLDER,
+            ownedDescriptors,
+            ordinaryOwnedResources,
+            hardenedOwnedResources,
+            noTransformableResources,
         )
     }
 
@@ -55,6 +58,9 @@ data class ValidatedOwnedArtifactInventories(
         }
         require(identity.ownedDescriptors == analysis.ownedDescriptors) {
             "identity and analysis owned descriptors must be identical"
+        }
+        require(identity.noTransformableResources == analysis.noTransformableResources) {
+            "identity and analysis resource transformation states must be identical"
         }
         require(identity.ordinaryOwnedResources.keys == analysis.ordinaryOwnedResources.keys) {
             "identity and analysis ordinary resource keys must be identical"
@@ -87,13 +93,14 @@ data class ValidatedOwnedArtifactInventories(
         ordinaryUniversalApk: Path,
         hardenedUniversalApk: Path,
     ) = OwnedArtifactAnalysisRequest(
-        ordinaryAab = ordinaryAab,
-        hardenedAab = hardenedAab,
-        ordinaryUniversalApk = ordinaryUniversalApk,
-        hardenedUniversalApk = hardenedUniversalApk,
-        ownedDescriptors = analysis.ownedDescriptors,
-        ordinaryOwnedResources = analysis.ordinaryOwnedResources,
-        hardenedOwnedResources = analysis.hardenedOwnedResources,
+        ordinaryAab,
+        hardenedAab,
+        ordinaryUniversalApk,
+        hardenedUniversalApk,
+        analysis.ownedDescriptors,
+        analysis.ordinaryOwnedResources,
+        analysis.hardenedOwnedResources,
+        analysis.noTransformableResources,
     )
 }
 
@@ -113,25 +120,30 @@ object OwnedArtifactInventoryCodec {
         appendResources(inventory.ordinaryOwnedResources)
         append(",\"hardenedResources\":")
         appendResources(inventory.hardenedOwnedResources)
+        if (inventory.noTransformableResources) append(",\"noTransformableResources\":true")
         append("}\n")
     }
 
     fun decode(text: String): OwnedArtifactInventory {
         StrictJson.validateDocument(text)
         val root = JsonSlurper().parseText(text).inventoryMap("owned artifact inventory")
-        root.requireKeys(ROOT_KEYS, "owned artifact inventory")
+        require(root.keys == ROOT_KEYS || root.keys == ROOT_KEYS + "noTransformableResources") {
+            "owned artifact inventory keys must match the supported resource transformation state"
+        }
         require(root.inventoryInt("schemaVersion") == 1) { "unsupported owned artifact inventory schema" }
         val modules = root.inventoryStrings("ownedModules", "owned modules")
         val descriptors = root.inventoryStrings("ownedDescriptors", "owned descriptors")
         return OwnedArtifactInventory(
-            ownedModules = modules.toCollection(linkedSetOf()).also {
+            modules.toCollection(linkedSetOf()).also {
                 require(it.size == modules.size) { "owned modules must not contain duplicates" }
             },
-            ownedDescriptors = descriptors.toCollection(linkedSetOf()).also {
+            descriptors.toCollection(linkedSetOf()).also {
                 require(it.size == descriptors.size) { "owned descriptors must not contain duplicates" }
             },
-            ordinaryOwnedResources = decodeResources(root["ordinaryResources"], "ordinary resources"),
-            hardenedOwnedResources = decodeResources(root["hardenedResources"], "hardened resources"),
+            decodeResources(root["ordinaryResources"], "ordinary resources"),
+            decodeResources(root["hardenedResources"], "hardened resources"),
+            if (root.containsKey("noTransformableResources")) root["noTransformableResources"] as? Boolean
+                ?: throw IllegalArgumentException("noTransformableResources must be a boolean") else false,
         )
     }
 

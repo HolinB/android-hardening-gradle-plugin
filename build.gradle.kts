@@ -90,7 +90,7 @@ fun normalizedConcreteDependencyClosure(
 }
 
 group = "com.holin.android.hardening"
-version = "1.5.4"
+version = "1.5.5"
 
 base {
     archivesName.set("hardening-gradle-plugin")
@@ -315,7 +315,7 @@ tasks.check {
 val portableRepository = layout.buildDirectory.dir("portable/repository")
 val portableRuntimeRepository = layout.buildDirectory.dir("portable/runtime-repository")
 val portableRuntimeMetadata = layout.buildDirectory.dir("portable/runtime-metadata")
-val portableStaging = layout.buildDirectory.dir("portable/staging")
+val portableStaging = layout.buildDirectory.dir("portable/staging/${project.version}")
 val portableArchive = layout.buildDirectory.file(
     "distributions/hardening-gradle-plugin-${project.version}-portable-maven.zip",
 )

@@ -10,7 +10,7 @@ data class RuntimeReaderInputs(val entries: Map<String, ByteArray>, val hierarch
 
     companion object {
         fun read(jars: Collection<File>, directories: Collection<File>, bootClasspath: Collection<File>, sources: Collection<File>, root: Path,
-            namespace: String = "", symbols: File? = null): RuntimeReaderInputs {
+            namespace: String = "", symbols: File? = null, ownedSymbolJars: Collection<File> = emptyList(), ownedNamespaces: Set<String> = emptySet()): RuntimeReaderInputs {
             val entries = sortedMapOf<String, ByteArray>()
             fun add(name: String, bytes: ByteArray) {
                 require(!name.startsWith('/') && name.split('/').none { it == "." || it == ".." }) { "invalid runtime program entry" }
@@ -33,19 +33,40 @@ data class RuntimeReaderInputs(val entries: Map<String, ByteArray>, val hierarch
                 }
             } }
             if (symbols != null && namespace.isNotEmpty()) {
-                val owner = namespace.replace('.', '/') + "/R\$string"
-                val writer = org.objectweb.asm.ClassWriter(0)
-                writer.visit(org.objectweb.asm.Opcodes.V1_8, org.objectweb.asm.Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object", null)
-                symbols.readLines().forEach { line ->
+                val merged = symbols.readLines().mapNotNull { line ->
                     val parts = line.trim().split(Regex("\\s+"))
-                    if (parts.size == 4 && parts[0] == "int" && parts[1] == "string") {
-                        val id = parts[3].removePrefix("0x").toLong(16).toInt()
-                        writer.visitField(org.objectweb.asm.Opcodes.ACC_PUBLIC or org.objectweb.asm.Opcodes.ACC_STATIC or org.objectweb.asm.Opcodes.ACC_FINAL,
-                            parts[2], "I", null, id).visitEnd()
+                    if (parts.size == 4 && parts[0] == "int" && parts[1] in setOf("string", "drawable")) {
+                        (parts[1] to parts[2]) to parts[3].removePrefix("0x").toLong(16).toInt()
+                    } else null
+                }.toMap()
+                fun normalized(owner: String, names: Collection<String>, kind: String) {
+                    val writer = org.objectweb.asm.ClassWriter(0)
+                    writer.visit(org.objectweb.asm.Opcodes.V1_8, org.objectweb.asm.Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object", null)
+                    names.sorted().forEach { name ->
+                        merged[kind to name]?.let { id ->
+                            writer.visitField(org.objectweb.asm.Opcodes.ACC_PUBLIC or org.objectweb.asm.Opcodes.ACC_STATIC or org.objectweb.asm.Opcodes.ACC_FINAL,
+                                name, "I", null, id).visitEnd()
+                        }
                     }
+                    writer.visitEnd()
+                    hierarchy[owner] = writer.toByteArray()
                 }
-                writer.visitEnd()
-                hierarchy[owner] = writer.toByteArray()
+                listOf("string", "drawable").forEach { kind ->
+                    normalized(namespace.replace('.', '/') + "/R$" + kind, merged.keys.filter { it.first == kind }.map { it.second }, kind)
+                }
+                // Only selected owned-module R jars may establish another namespace's resource identity.
+                // Library compile-time zero IDs are joined by symbol name to this variant's final merged IDs.
+                ownedSymbolJars.sortedBy { it.absolutePath }.forEach { jar -> ZipFile(jar).use { zip ->
+                    zip.entries().asSequence().filter { it.name.endsWith("/R\$string.class") || it.name.endsWith("/R\$drawable.class") }.forEach { entry ->
+                        val node = org.objectweb.asm.tree.ClassNode()
+                        org.objectweb.asm.ClassReader(zip.getInputStream(entry).use { it.readBytes() }).accept(node, org.objectweb.asm.ClassReader.SKIP_CODE)
+                        val kind = node.name.substringAfterLast('$')
+                        val symbolNamespace = node.name.substringBeforeLast("/R$").replace('/', '.')
+                        if (symbolNamespace in ownedNamespaces || symbolNamespace == namespace) {
+                            normalized(node.name, node.fields.filter { it.desc == "I" }.map { it.name }, kind)
+                        }
+                    }
+                } }
             }
             val xml = sources.filter { it.isFile && it.extension == "xml" }.sortedBy { it.path }.associate {
                 val path = it.toPath().toAbsolutePath().normalize()

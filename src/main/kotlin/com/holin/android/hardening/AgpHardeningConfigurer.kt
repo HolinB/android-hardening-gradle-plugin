@@ -209,6 +209,16 @@ internal object AgpHardeningConfigurer {
             sourceInputs.from(project.files(variant.sources.res?.all).asFileTree, variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
             bootClasspath.from(androidComponents.sdkComponents.bootClasspath)
             resourceSymbols.set(variant.artifacts.get(SingleArtifact.RUNTIME_SYMBOL_LIST))
+            ownedResourceNamespaces.set(resolved.map { owned -> owned.modules.map { module ->
+                if (module.path == project.path) variant.namespace.get() else requireNotNull(
+                    project.rootProject.project(module.path).extensions.findByType(com.android.build.api.dsl.LibraryExtension::class.java)?.namespace
+                ) { "owned module ${module.path} has no Android resource namespace" }
+            }.distinct().sorted() })
+            ownedResourceSymbols.from(variant.compileClasspath.filter { file ->
+                file.name == "R.jar" && resolved.get().modules.any { module ->
+                    file.toPath().toAbsolutePath().normalize().startsWith(module.directory.toAbsolutePath().normalize())
+                }
+            })
             inputJars.convention(emptyList())
             inputDirectories.convention(emptyList())
             report.set(project.layout.buildDirectory.file("reports/hardening/${variant.name}/runtime-strings-preflight.json"))
@@ -303,6 +313,16 @@ internal object AgpHardeningConfigurer {
             namespace.set(variant.namespace)
             variantName.set(variant.name)
             resourceSymbols.set(variant.artifacts.get(SingleArtifact.RUNTIME_SYMBOL_LIST))
+            ownedResourceNamespaces.set(resolved.map { owned -> owned.modules.map { module ->
+                if (module.path == project.path) variant.namespace.get() else requireNotNull(
+                    project.rootProject.project(module.path).extensions.findByType(com.android.build.api.dsl.LibraryExtension::class.java)?.namespace
+                ) { "owned module ${module.path} has no Android resource namespace" }
+            }.distinct().sorted() })
+            ownedResourceSymbols.from(variant.compileClasspath.filter { file ->
+                file.name == "R.jar" && resolved.get().modules.any { module ->
+                    file.toPath().toAbsolutePath().normalize().startsWith(module.directory.toAbsolutePath().normalize())
+                }
+            })
             policy.set(project.providers.provider { extension.runtimeProtection.policy().encode() })
             minimumSdk.set(variant.minSdk.apiLevel)
             inputManifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
@@ -460,6 +480,9 @@ internal object AgpHardeningConfigurer {
             lineageSeed.set(tasks.prepare.flatMap { it.preparedDirectory.file("seed.bin") })
             preparedState.set(tasks.prepare.flatMap { it.preparedDirectory.file(PREPARED_STATE_FILE) })
             this.effectiveR8Rules.set(effectiveR8Rules)
+            consumerRuleArtifacts.from(project.configurations.getByName("${variant.name}RuntimeClasspath").incoming.artifactView {
+                attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "android-consumer-proguard-rules")
+            }.files)
             runtimeClasspath.from(hierarchyClasspath)
             bootClasspath.from(androidComponents.sdkComponents.bootClasspath)
             ownedArtifactMetadata.set(project.providers.provider {

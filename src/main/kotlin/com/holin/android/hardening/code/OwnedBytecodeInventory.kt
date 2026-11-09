@@ -14,6 +14,8 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.FieldVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.signature.SignatureReader
+import org.objectweb.asm.signature.SignatureVisitor
 
 /** Collects bytecode only when its source and producing component prove first-party ownership. */
 class OwnedBytecodeInventoryBuilder(
@@ -142,7 +144,9 @@ class OwnedBytecodeInventoryBuilder(
     ): BytecodeClass {
         val collector = BytecodeCollector(modulePath, sourcePath)
         try {
-            ClassReader(com.holin.android.hardening.components.PreR8Relocation.transform(bytes, canonicalClasses)).accept(collector, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+            val reader = ClassReader(com.holin.android.hardening.components.PreR8Relocation.transform(bytes, canonicalClasses))
+            reader.accept(collector, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+            collector.proveReflection(reader)
         } catch (failure: IllegalArgumentException) {
             throw IllegalArgumentException("invalid bytecode class $expectedInternalName", failure)
         }
@@ -218,7 +222,11 @@ class OwnedBytecodeInventoryBuilder(
             first.fields == second.fields &&
             first.methods == second.methods &&
             first.kotlinMetadataKind == second.kotlinMetadataKind &&
-            first.kotlinMetadataExtraString == second.kotlinMetadataExtraString
+            first.kotlinMetadataExtraString == second.kotlinMetadataExtraString &&
+            first.genericSignature == second.genericSignature && first.genericViewBindingReflection == second.genericViewBindingReflection &&
+            first.unresolvedGenericViewBindingReflection == second.unresolvedGenericViewBindingReflection &&
+            first.genericViewBindingReflectionParameters == second.genericViewBindingReflectionParameters &&
+            first.genericViewBindingReflectionSignatures == second.genericViewBindingReflectionSignatures
 
     private fun isNonTypeClass(name: String): Boolean {
         val simpleName = name.substringAfterLast('/').removeSuffix(CLASS_SUFFIX)
@@ -384,6 +392,18 @@ private class BytecodeCollector(
     private val methods = mutableListOf<BytecodeMethod>()
     private var kotlinMetadataKind: Int? = null
     private var kotlinMetadataExtraString: String? = null
+    private var genericSignature: String? = null
+    private var genericViewBindingReflection = false
+    private var genericSuperclassHint = false
+    private var actualTypeArgumentsHint = false
+    private var viewBindingHint = false
+    private var viewBindingBound = false
+    private var inflateNameHint = false
+    private var methodLookupHint = false
+    private var unprovenReflection = false
+    private val reflectionMethods = linkedSetOf<Pair<String, String>>()
+    private val reflectionParameters = sortedSetOf<Int>()
+    private val reflectionSignatures = sortedSetOf<String>()
 
     override fun visit(
         version: Int,
@@ -396,6 +416,8 @@ private class BytecodeCollector(
         internalName = name
         this.access = access
         this.superName = superName
+        this.genericSignature = signature
+        this.viewBindingBound = signature?.let(::hasViewBindingBound) == true
         this.interfaces = interfaces?.toList().orEmpty()
     }
 
@@ -436,6 +458,24 @@ private class BytecodeCollector(
         exceptions: Array<out String>?,
     ): MethodVisitor = object : MethodVisitor(Opcodes.ASM9) {
         private val methodAnnotations = sortedSetOf<String>()
+        private var genericSuperclass = false
+        private var actualTypeArguments = false
+        private var inflateName = false
+        private var declaredMethod = false
+
+        override fun visitLdcInsn(value: Any?) {
+            if (value is org.objectweb.asm.Type && value.sort == org.objectweb.asm.Type.OBJECT && value.internalName == "androidx/viewbinding/ViewBinding") {
+                viewBindingHint = true
+            }
+            if (value == "inflate") { inflateName = true; inflateNameHint = true }
+        }
+
+        override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+            if (owner == "java/lang/Class" && name == "getGenericSuperclass" && descriptor == "()Ljava/lang/reflect/Type;") { genericSuperclass = true; genericSuperclassHint = true }
+            if (owner == "java/lang/reflect/ParameterizedType" && name == "getActualTypeArguments" && descriptor == "()[Ljava/lang/reflect/Type;") { actualTypeArguments = true; actualTypeArgumentsHint = true }
+            if (owner == "java/lang/Class" && name in setOf("getDeclaredMethod", "getMethod") &&
+                descriptor == "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;") { declaredMethod = true; methodLookupHint = true }
+        }
 
         override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? {
             methodAnnotations += descriptor
@@ -444,23 +484,49 @@ private class BytecodeCollector(
 
         override fun visitEnd() {
             methods += BytecodeMethod(internalName, name, descriptor, access, methodAnnotations.toSet())
+            if (genericSuperclass && actualTypeArguments && inflateName && declaredMethod) reflectionMethods += name to descriptor
         }
     }
 
-    fun freeze(): BytecodeClass = BytecodeClass(
-        internalName = internalName,
-        modulePath = modulePath,
-        sourceFile = null,
-        sourcePath = sourcePath,
-        access = access,
-        superName = superName,
-        interfaces = interfaces.toList(),
-        annotations = annotations.toSet(),
-        fields = fields.toList(),
-        methods = methods.toList(),
-        kotlinMetadataKind = kotlinMetadataKind,
-        kotlinMetadataExtraString = kotlinMetadataExtraString,
-    )
+    fun proveReflection(reader: ClassReader) {
+        if (reflectionMethods.isEmpty()) return
+        val visited = hashSetOf<Pair<String, String>>()
+        reader.accept(object : ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?): MethodVisitor? {
+                val identity = name to descriptor
+                if (identity !in reflectionMethods) return null
+                visited += identity
+                return object : org.objectweb.asm.tree.MethodNode(Opcodes.ASM9, access, name, descriptor, signature, exceptions) {
+                    override fun visitEnd() {
+                        val parameters = ViewBindingReflectionFlow.parameters(internalName, this)
+                        if (parameters == null) unprovenReflection = true
+                        else { genericViewBindingReflection = true; reflectionParameters += parameters.parameters; reflectionSignatures += parameters.signatures }
+                    }
+                }
+            }
+        }, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+        if (visited != reflectionMethods) unprovenReflection = true
+    }
+
+    fun freeze(): BytecodeClass = BytecodeClass(internalName, modulePath, null, sourcePath, access, superName,
+        interfaces.toList(), annotations.toSet(), fields.toList(), methods.toList(), kotlinMetadataKind,
+        kotlinMetadataExtraString, genericSignature, genericViewBindingReflection,
+        unprovenReflection || genericSuperclassHint && actualTypeArgumentsHint &&
+            (viewBindingHint || viewBindingBound || inflateNameHint && methodLookupHint) && !genericViewBindingReflection,
+        reflectionParameters, reflectionSignatures)
+
+    private fun hasViewBindingBound(signature: String): Boolean {
+        var found = false
+        val ignoredType = object : SignatureVisitor(Opcodes.ASM9) {}
+        SignatureReader(signature).accept(object : SignatureVisitor(Opcodes.ASM9) {
+            override fun visitClassBound(): SignatureVisitor = object : SignatureVisitor(Opcodes.ASM9) {
+                override fun visitClassType(name: String) { if (name == "androidx/viewbinding/ViewBinding") found = true }
+                override fun visitTypeArgument(wildcard: Char): SignatureVisitor = ignoredType
+            }
+            override fun visitInterfaceBound(): SignatureVisitor = visitClassBound()
+        })
+        return found
+    }
 
     private companion object {
         const val KOTLIN_METADATA = "Lkotlin/Metadata;"

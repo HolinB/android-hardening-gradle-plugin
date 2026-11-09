@@ -37,6 +37,8 @@ abstract class ProtectHardeningRuntimeTask : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val classpath: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val bootClasspath: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sourceInputs: ConfigurableFileCollection
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val ownedResourceSymbols: ConfigurableFileCollection
+    @get:Input abstract val ownedResourceNamespaces: ListProperty<String>
     @get:Input abstract val sourceOwnership: ListProperty<String>
     @get:Input abstract val namespace: Property<String>
     @get:Input abstract val variantName: Property<String>
@@ -64,7 +66,7 @@ abstract class ProtectHardeningRuntimeTask : DefaultTask() {
         seed.fill(0)
         val root = repositoryRoot.get().asFile.toPath().toAbsolutePath().normalize()
         val inputs = com.holin.android.hardening.runtime.RuntimeReaderInputs.read(inputJars.get().map { it.asFile },
-            inputDirectories.get().map { it.asFile }, bootClasspath.files, sourceInputs.files, root, namespace.get(), resourceSymbols.orNull?.asFile)
+            inputDirectories.get().map { it.asFile }, bootClasspath.files, sourceInputs.files, root, namespace.get(), resourceSymbols.orNull?.asFile, ownedResourceSymbols.files, ownedResourceNamespaces.get().toSet())
         val entries = inputs.entries.toSortedMap()
         require("$helper.class" !in entries) { "runtime helper collides with a program class" }
         val owned = OwnedDexInventoryBuilder(root, ownership.get()).sourceInventory().mapTo(linkedSetOf()) {
@@ -101,7 +103,7 @@ abstract class ProtectHardeningRuntimeTask : DefaultTask() {
         val imageNames = sourceInputs.files.asSequence().filter { it.isFile &&
             it.parentFile.name.substringBefore('-') == "drawable" && it.extension.lowercase() in setOf("png", "webp") }
             .map { it.name.substringBefore('.') }.filter(configuration.images::accepts).toSet()
-        val imageAudit = com.holin.android.hardening.runtime.RuntimeImageReferences.audit(adapted.classes, namespace.get(), imageNames, xml)
+        val imageAudit = com.holin.android.hardening.runtime.RuntimeImageReferences.audit(adapted.classes, namespace.get(), imageNames, xml, configuration.images.adaptCodeReaders, inputs.hierarchy)
         val closedImages = imageAudit.filterValues { it.isEmpty() }.keys
         val active = adapted.stringNames.isNotEmpty() || assetHashes.isNotEmpty() || closedImages.isNotEmpty()
         adapted.classes.forEach { (name, bytes) -> entries["$name.class"] = bytes }

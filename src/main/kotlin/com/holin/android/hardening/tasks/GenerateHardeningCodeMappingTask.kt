@@ -18,6 +18,7 @@ import com.holin.android.hardening.code.HardcodedMemberKeepNamesRulesRenderer
 import com.holin.android.hardening.code.OwnedBytecodeInventoryBuilder
 import com.holin.android.hardening.code.OwnedCodeContractClassifier
 import com.holin.android.hardening.code.ViewModelFactoryRulesRenderer
+import com.holin.android.hardening.code.ViewBindingReflectionRulesRenderer
 import com.holin.android.hardening.code.PotentialBeanField
 import com.holin.android.hardening.code.PotentialBeanFieldManifest
 import com.holin.android.hardening.code.PotentialBeanFieldManifestCodec
@@ -102,6 +103,9 @@ abstract class GenerateHardeningCodeMappingTask : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val effectiveR8Rules: RegularFileProperty
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val consumerRuleArtifacts: ConfigurableFileCollection
     @get:Optional @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
     abstract val componentRelocationPlan: RegularFileProperty
     @get:OutputFile abstract val compilerCodeMapping: RegularFileProperty
@@ -280,7 +284,7 @@ abstract class GenerateHardeningCodeMappingTask : DefaultTask() {
                 bytecode,
                 sourceAudit,
                 potentialBeanFields,
-                Files.readString(rulesPath) + "\n" + BINDER_INTERFACE_RULE,
+                Files.readString(rulesPath) + "\n" + resolvedConsumerRules() + "\n" + BINDER_INTERFACE_RULE,
             )
             val retiredLegacyFieldAssignmentCount = retiredLegacyFieldAssignmentCount(
                 registrySnapshot,
@@ -299,11 +303,15 @@ abstract class GenerateHardeningCodeMappingTask : DefaultTask() {
                 fieldCodec.inventorySha256(potentialBeanFields),
                 retiredLegacyFieldAssignmentCount,
                 ViewModelFactoryRulesRenderer().render(bytecode),
+                ViewBindingReflectionRulesRenderer().render(bytecode),
             )
         } finally {
             seed.fill(0)
         }
     }
+
+    private fun resolvedConsumerRules(): String = com.holin.android.hardening.code.ResolvedConsumerRules.read(
+        consumerRuleArtifacts.files, runtimeClasspath.files)
 
     private fun validateArtifactInputs(
         owned: List<ClassArtifactInput>,
@@ -390,6 +398,8 @@ abstract class GenerateHardeningCodeMappingTask : DefaultTask() {
         if (programDescriptorPackages.isNotEmpty()) append('\n')
         append(generated.viewModelFactoryRules)
         if (generated.viewModelFactoryRules.isNotEmpty()) append('\n')
+        append(generated.viewBindingReflectionRules)
+        if (generated.viewBindingReflectionRules.isNotEmpty()) append('\n')
         append(OwnedCodeOptimizationRules(repositoryRoot.get().asFile.toPath(), ownership.get()).render())
     }
 
@@ -403,6 +413,7 @@ abstract class GenerateHardeningCodeMappingTask : DefaultTask() {
         val inventorySha256: String,
         val retiredLegacyFieldAssignmentCount: Int,
         val viewModelFactoryRules: String,
+        val viewBindingReflectionRules: String,
     )
 
     private fun retiredLegacyFieldAssignmentCount(

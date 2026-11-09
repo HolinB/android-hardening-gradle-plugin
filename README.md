@@ -1,4 +1,8 @@
-# Android Hardening Gradle Plugin 1.5.4
+# Android Hardening Gradle Plugin 1.5.5
+
+1.5.5 包含泛型 ViewBinding 反射契约、资源收缩配置分类、实际依赖 consumer 规则和最终签名产物认证；支持显式启用的 Toast 资源调用及图片代码读取保护，并加入运行时分析器的集合查询和有界读取缓存优化。接入、兼容范围、交付报告与故障处理见 [1.5.5 升级说明](docs/PLUGIN_GUIDE_1_5_5_ZH.md)。固定输入分析器的性能收益不能外推为稳定的整包提速，详见 [真实项目复核](docs/HARDENING_REAL_PROJECT_VALIDATION_2026_11_09_ZH.md)。本版本提供源码和本地 portable Maven 包；远程发布、设备及完整业务验收分别记录。下文的历史发布包说明仍按其标注版本使用。
+
+1.5.5 本地交付包为 `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip`，外层校验文件为 `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip.sha256`。校验后解压并核对内部 `SHA256SUMS`，消费方使用插件版本 `1.5.5` 及解压后的 `repository`。
 
 选定的加固构建默认支持垃圾代码生成：100 个普通类、8 个禁用且不导出的 Activity、
 每类 10 个生成方法、对应布局及各 40 个 drawable/string。使用 `androidHardening.junkCode`
@@ -7,7 +11,7 @@
 配置、启动开销、复现行为和最终调用链核验见
 [垃圾代码生成说明](docs/junk-code-generation.md)。
 
-[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.4 升级说明](docs/PLUGIN_GUIDE_1_5_4_ZH.md) | [受控转换与适用性](docs/controlled-transformations.md)
+[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.5 升级说明](docs/PLUGIN_GUIDE_1_5_5_ZH.md) | [1.5.4 升级说明](docs/PLUGIN_GUIDE_1_5_4_ZH.md) | [受控转换与适用性](docs/controlled-transformations.md)
 
 1.5.4 在既有运行时分析和自动清理能力上加入垃圾代码生成及启动调用。继承 1.5.3 对运行时分析器的来源集合及诊断分配优化，精确支持可证明安全的整数格式化，并在每次 Hardening 调用的全部消费者结束后自动清理一次性工作文件。保留 1.5.2 的字符串分级保护、独立预检、资源 ID 容器传播及既有 DSL、任务和报告兼容性。本次交付使用独立的本地 Maven 包，
 不覆盖 1.4.2。构建后校验 `build/distributions/hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256`，

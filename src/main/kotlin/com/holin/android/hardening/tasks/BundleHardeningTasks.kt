@@ -329,7 +329,12 @@ abstract class RewriteHardeningBundleTask : DefaultTask() {
             )
             AtomicFiles().replace(
                 paths.prepareOutput(controlledTransformationReport.get().asFile.toPath()),
-                groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(plan.controlledTransformations + mapOf("dependencies" to dependencyResult(mappingText)))).toByteArray(Charsets.UTF_8),
+                groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(plan.controlledTransformations + mapOf(
+                    "variant" to preparedState.coordinates.variant, "sourceAabSha256" to Sha256.file(input),
+                    "contentSaltSha256" to preparedState.contentSaltSha256,
+                    "inputFingerprint" to Sha256.hex((Sha256.file(input) + ":" +
+                        (runtimeClosure.orNull?.asFile?.toPath()?.let(Sha256::file) ?: "disabled")).toByteArray(Charsets.UTF_8)),
+                    "dependencies" to dependencyResult(mappingText)))).toByteArray(Charsets.UTF_8),
             )
             BundleRewriteManifestCodec.write(manifestOutput, rewrite.manifest)
             BundleSemanticVerificationResultCodec.write(semanticOutput, semanticResults)

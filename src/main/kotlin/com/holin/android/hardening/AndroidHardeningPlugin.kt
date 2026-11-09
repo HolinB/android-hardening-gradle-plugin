@@ -881,6 +881,50 @@ internal class AgpHardeningAdapter {
             usesService(saltService)
             configureInternalGuard(extension, assembleCommand)
         }
+        fun registerDelivery(includeApk: Boolean): org.gradle.api.tasks.TaskProvider<com.holin.android.hardening.tasks.VerifyHardeningDeliveryTask> = project.tasks.register(
+            "verifyHardening${suffix}${if (includeApk) "Apk" else "Bundle"}Delivery",
+            com.holin.android.hardening.tasks.VerifyHardeningDeliveryTask::class.java,
+        ) {
+            group = HARDENING_GROUP
+            dependsOn(tasks.archive)
+            variantName.set(variant)
+            pluginJarSha256.set(project.providers.gradleProperty("hardeningPluginJarSha256").orElse(project.providers.provider {
+                HardeningPluginArtifactIdentity.inspect(project).sha256
+            }))
+            ordinaryBundle.set(bundleContext.ordinaryBundle)
+            signedBundle.set(tasks.archive.flatMap(ArchiveHardeningTask::publishedBundle))
+            preparedState.set(tasks.prepare.flatMap { it.preparedDirectory.file(com.holin.android.hardening.tasks.PREPARED_STATE_FILE) })
+            lineageSeed.set(tasks.prepare.flatMap { it.preparedDirectory.file("seed.bin") })
+            mapping.set(bundleContext.obfuscationMapping)
+            mappingReport.set(tasks.verify.flatMap(VerifyHardeningTask::mappingVerificationReport))
+            transformationReport.set(unsigned.flatMap(RewriteHardeningBundleTask::planReport))
+            bundleReport.set(validated.flatMap(ValidateHardeningBundleTask::verificationReport))
+            rewriteManifest.set(unsigned.flatMap(RewriteHardeningBundleTask::rewriteManifest))
+            controlledReport.set(unsigned.flatMap(RewriteHardeningBundleTask::controlledTransformationReport))
+            runtimeStringReport.set(unsigned.flatMap(RewriteHardeningBundleTask::runtimeStringReport))
+            runtimeClosure.set(unsigned.flatMap(RewriteHardeningBundleTask::runtimeClosure))
+            junkCodeEnabled.set(extension.junkCode.enabled)
+            if (extension.junkCode.enabled.get()) {
+                junkCodeInventory.set(tasks.verify.flatMap(VerifyHardeningTask::junkCodeInventory))
+                junkCodeAabReport.set(tasks.verify.flatMap(VerifyHardeningTask::junkCodeVerificationReport))
+            }
+            if (includeApk) {
+                dependsOn(universalApk)
+                this.universalApk.set(universalApk.flatMap(AssembleHardeningUniversalApkTask::universalApk))
+                apkReport.set(universalApk.flatMap(AssembleHardeningUniversalApkTask::universalApkVerificationReport))
+                if (extension.junkCode.enabled.get()) junkCodeApkReport.set(universalApk.flatMap(AssembleHardeningUniversalApkTask::junkCodeVerificationReport))
+            }
+            deliveryReport.set(project.layout.buildDirectory.file(invocationDirectory.map { directory ->
+                "$directory/delivery-verification-${if (includeApk) "apk" else "aab"}.json"
+            }))
+            publishedDeliveryReport.set(project.layout.buildDirectory.file("reports/hardening/$variant/delivery-verification.json"))
+            configureInternalGuard(extension, if (includeApk) assembleCommand else bundleCommand)
+        }
+        val bundleDelivery = registerDelivery(false)
+        val apkDelivery = registerDelivery(true)
+        apkDelivery.configure { mustRunAfter(bundleDelivery) }
+        tasks.bundle.configure { dependsOn(bundleDelivery) }
+        tasks.assemble.configure { dependsOn(apkDelivery) }
         if (variant in extension.verification.debuggableApkVariants.get()) {
             require(variant.endsWith("Debug", true)) { "debuggable APK derivation is restricted to Debug variants" }
             val debugDerivative = project.tasks.register(

@@ -165,26 +165,27 @@ class HardenedBundlePlanner(
             request.namespace,
             request.applicationId,
         )
-        val resourceInventory = OwnedResourceInventoryBuilder(
+        val resourceInventoryBuilder = OwnedResourceInventoryBuilder(
             repository,
             request.ownership,
             com.holin.android.hardening.inventory.GitIgnoreMatcher(repository),
             externallyNamedResources,
             request.valueResourcePolicy.enabled || request.runtimeClosure?.policy?.selectedStrings?.isNotEmpty() == true,
         )
-            .build(resourcesPb, entries)
+        val resourceInventory = resourceInventoryBuilder.build(resourcesPb, entries)
+        val noTransformableResources = resourceInventory.isEmpty()
         val valueDecision = request.valueResourcePolicy.select(resourceInventory, entries)
         val allocatableInventory = resourceInventory.filterNot {
             it.externallyNamed || (it.type.isValue && it.resourceId !in valueDecision.eligibleIds)
         }
         val renameableInventory = allocatableInventory.filterNot { it.notificationIcon }
-        require(renameableInventory.isNotEmpty()) {
+        require(noTransformableResources || renameableInventory.isNotEmpty()) {
             "owned resource inventory has no renameable hardening resource"
         }
         val restoredRegistry = PseudowordRegistry.restore(lineageSeed, request.registrySnapshot)
         val allocation = ResourcePseudowordAllocator(request.namespace, restoredRegistry)
-            .allocate(allocatableInventory, request.generation)
-        require(allocation.report.renames.any { it.oldName != it.newName }) {
+            .allocate(allocatableInventory, request.generation, noTransformableResources)
+        require(noTransformableResources || allocation.report.renames.any { it.oldName != it.newName }) {
             "resource hardening produced no effective logical rename"
         }
         val notificationRenames = allocation.report.renames.filter { it.oldName == NOTIFICATION_ICON }
@@ -217,8 +218,8 @@ class HardenedBundlePlanner(
         val renamedTable = resourceTableTransformer.transform(runtimeStrings?.table ?: resourcesPb, allocation.report)
         val runtimeImages = com.holin.android.hardening.runtime.RuntimeImageResources.plan(entries, resourceInventory, renamedTable, runtimeClosure, runtimeKey, contentSalt)
         val tableResult = runtimeImages.table
-        require(!tableResult.resourcesPb.contentEquals(resourcesPb)) {
-            "resource hardening did not change resources.pb"
+        require(if (noTransformableResources) tableResult.resourcesPb.contentEquals(resourcesPb) else !tableResult.resourcesPb.contentEquals(resourcesPb)) {
+            "resource hardening table change does not match the transformable inventory"
         }
         val resourcePlan = planResources(
             entries,
@@ -230,6 +231,7 @@ class HardenedBundlePlanner(
             request.minimumImagePHashDistance,
             request.bitmapMode,
             runtimeImages.records.keys,
+            noTransformableResources,
         )
 
         val assetPlan = com.holin.android.hardening.resources.ControlledAssets.plan(repository, request.ownership, entries, request.assetPolicy, contentSalt, runtimeClosure?.assets?.keys.orEmpty())
@@ -280,12 +282,14 @@ class HardenedBundlePlanner(
             provenDescriptors,
             resourceInventory,
             tableResult.logicalZipPathRenames,
+            noTransformableResources,
         )
         val ownedArtifactAnalysisInventory = ownedArtifactInventory(
             request.ownership.modulePaths,
             provenDescriptors,
             resourceInventory,
             tableResult.zipPathRenames,
+            noTransformableResources,
         )
         ValidatedOwnedArtifactInventories(ownedArtifactInventory, ownedArtifactAnalysisInventory)
         return HardenedBundlePlan(
@@ -302,7 +306,8 @@ class HardenedBundlePlanner(
                 emptySet(),
                 dexInventory.accessCompatibilityDexDescriptors,
             ),
-            mapOf("schemaVersion" to 1, "valueResources" to valueDecision.report, "assets" to assetPlan.report, "nativeLibraries" to nativePlan.report,
+            mapOf("schemaVersion" to 1, "resourceConfigurations" to resourceInventoryBuilder.classificationReport,
+                "valueResources" to valueDecision.report, "assets" to assetPlan.report, "nativeLibraries" to nativePlan.report,
                 "runtimeStrings" to (runtimeStrings?.report ?: mapOf("enabled" to false)),
                 "runtimeImages" to runtimeImages.report,
                 "runtimeAssets" to mapOf("selected" to (runtimeClosure?.policy?.assetPaths?.size ?: 0), "transformed" to containerReplacements.size,
@@ -316,12 +321,13 @@ class HardenedBundlePlanner(
         ownedDescriptors: Set<String>,
         resources: List<com.holin.android.hardening.resources.ResourceInventoryEntry>,
         hardenedPaths: Map<String, String>,
+        noTransformableResources: Boolean,
     ): OwnedArtifactInventory {
         val fileResources = resources.asSequence()
             .filter { it.aabPath != null && it.bytes != null }
             .sortedWith(compareBy({ it.resourceId }, { it.qualifier }))
             .toList()
-        require(fileResources.isNotEmpty()) { "compiled owned resource inventory has no file locations" }
+        require(fileResources.isNotEmpty() || noTransformableResources && resources.isEmpty()) { "compiled owned resource inventory has no file locations" }
         val ordinary = linkedMapOf<OwnedResourceKey, OwnedResourceLocation>()
         val hardened = linkedMapOf<OwnedResourceKey, OwnedResourceLocation>()
         fileResources.forEach { resource ->
@@ -348,7 +354,7 @@ class HardenedBundlePlanner(
                 semanticHash = semanticHash,
             )
         }
-        return OwnedArtifactInventory(ownedModules, ownedDescriptors, ordinary, hardened)
+        return OwnedArtifactInventory(ownedModules, ownedDescriptors, ordinary, hardened, noTransformableResources)
     }
 
     private fun planDex(
@@ -563,7 +569,18 @@ class HardenedBundlePlanner(
         minimumImagePHashDistance: Int,
         bitmapMode: BitmapMode,
         encryptedPaths: Set<String>,
+        noTransformableResources: Boolean,
     ): ResourcePlan {
+        if (noTransformableResources) {
+            val original = requireNotNull(entries[RESOURCES_PB_PATH])
+            require(inventory.isEmpty() && tableResult.report.renames.isEmpty() && tableResult.zipPathRenames.isEmpty() &&
+                tableResult.logicalZipPathRenames.isEmpty() && encryptedPaths.isEmpty() && tableResult.resourcesPb.contentEquals(original)) {
+                "no-transformable resource plan contains an effective resource transformation"
+            }
+            return ResourcePlan(emptyList(), PlannedResourceSummary(0, 0, 0, Sha256.hex(original), Sha256.hex(original),
+                minimumImageCoverage, minimumImageSsim, minimumImagePHashDistance, 0, 0, 1.0, 0L, 0L, 1.0,
+                0, 0, 0, emptyList(), emptyList(), 0, 0, emptyList(), bitmapMode, ResourceTransformationStatus.NO_TRANSFORMABLE))
+        }
         val ordinaryImageCorpus = if (bitmapMode == BitmapMode.PIXEL_EXACT) OrdinaryImageCorpus.empty() else OrdinaryImageCorpus.fromAabEntries(entries)
         val pngDiversifier by lazy { PngDiversifier(minimumImageSsim, minimumImagePHashDistance, ordinaryImageCorpus) }
         val webpDiversifier by lazy { WebpDiversifier(

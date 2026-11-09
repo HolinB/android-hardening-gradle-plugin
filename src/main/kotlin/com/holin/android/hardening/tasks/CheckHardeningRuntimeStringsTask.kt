@@ -30,6 +30,8 @@ abstract class CheckHardeningRuntimeStringsTask : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val bootClasspath: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sourceInputs: ConfigurableFileCollection
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val resourceSymbols: RegularFileProperty
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val ownedResourceSymbols: ConfigurableFileCollection
+    @get:Input abstract val ownedResourceNamespaces: ListProperty<String>
     @get:Input abstract val sourceOwnership: ListProperty<String>
     @get:Input abstract val namespace: Property<String>
     @get:Input abstract val variantName: Property<String>
@@ -40,7 +42,7 @@ abstract class CheckHardeningRuntimeStringsTask : DefaultTask() {
     @TaskAction fun checkStrings() {
         val configuration = RuntimeProtectionPolicy.decode(policy.get())
         val inputs = RuntimeReaderInputs.read(inputJars.get().map { it.asFile }, inputDirectories.get().map { it.asFile },
-            bootClasspath.files, sourceInputs.files, repositoryRoot.get().asFile.toPath().toAbsolutePath().normalize(), namespace.get(), resourceSymbols.get().asFile)
+            bootClasspath.files, sourceInputs.files, repositoryRoot.get().asFile.toPath().toAbsolutePath().normalize(), namespace.get(), resourceSymbols.get().asFile, ownedResourceSymbols.files, ownedResourceNamespaces.get().toSet())
         val analysis = RuntimeBytecodeAdapter.analyze(inputs.classes, inputs.hierarchy, emptySet(), namespace.get(), inputs.xml, configuration)
         @Suppress("UNCHECKED_CAST")
         val entries = (analysis.stringReport.getValue("entries") as List<Map<String, Any>>).map { it + mapOf("stage" to "PREFLIGHT") }

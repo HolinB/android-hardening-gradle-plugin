@@ -20,6 +20,7 @@ data class RuntimeProtectionPolicy(
     val candidateStrings: Set<String> = emptySet(),
     val excludedStrings: Map<String, String> = emptyMap(),
     val adaptTextViewResourceSetters: Boolean = false,
+    val adaptToastResourceCalls: Boolean = false,
 ) {
     init {
         require(minimumStringCoverage.isFinite() && minimumStringCoverage in 0.0..1.0)
@@ -36,14 +37,15 @@ data class RuntimeProtectionPolicy(
     val selectedStrings: Set<String> get() = strings + requiredStrings + candidateStrings
     val declaredStrings: Set<String> get() = selectedStrings + excludedStrings.keys
     val hasStringGroups: Boolean get() = requiredStrings.isNotEmpty() || candidateStrings.isNotEmpty() || excludedStrings.isNotEmpty()
-    val extended: Boolean get() = hasStringGroups || adaptTextViewResourceSetters
+    val extended: Boolean get() = hasStringGroups || adaptTextViewResourceSetters || adaptToastResourceCalls
     val enabled: Boolean get() = declaredStrings.isNotEmpty() || assetPaths.isNotEmpty() || images.enabled
     fun encode(): String = JsonOutput.toJson(mapOf("schemaVersion" to if (extended) 2 else 1, "strings" to strings.sorted(),
         "minimumStringCoverage" to minimumStringCoverage, "assetPaths" to assetPaths.sorted(),
         "assetReaders" to assetReaders.sorted(), "minimumAssetCoverage" to minimumAssetCoverage) +
-        (if (images.enabled) mapOf("images" to images.values()) else emptyMap()) +
+        (if (images.enabled || images.adaptCodeReaders) mapOf("images" to images.values()) else emptyMap()) +
         (if (extended) mapOf("requiredStrings" to requiredStrings.sorted(), "candidateStrings" to candidateStrings.sorted(),
-            "excludedStrings" to excludedStrings.toSortedMap(), "adaptTextViewResourceSetters" to adaptTextViewResourceSetters) else emptyMap()))
+            "excludedStrings" to excludedStrings.toSortedMap(), "adaptTextViewResourceSetters" to adaptTextViewResourceSetters,
+            "adaptToastResourceCalls" to adaptToastResourceCalls) else emptyMap()))
     companion object {
         fun decode(text: String): RuntimeProtectionPolicy {
             StrictJson.validateDocument(text)
@@ -56,7 +58,8 @@ data class RuntimeProtectionPolicy(
                 if (p["schemaVersion"] == 2) names("requiredStrings") else emptySet(),
                 if (p["schemaVersion"] == 2) names("candidateStrings") else emptySet(),
                 if (p["schemaVersion"] == 2) (p["excludedStrings"] as Map<*, *>).entries.associate { it.key as String to it.value as String } else emptyMap(),
-                if (p["schemaVersion"] == 2) p["adaptTextViewResourceSetters"] as Boolean else false)
+                if (p["schemaVersion"] == 2) p["adaptTextViewResourceSetters"] as Boolean else false,
+                p["adaptToastResourceCalls"] as? Boolean ?: false)
         }
     }
 }

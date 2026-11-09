@@ -16,21 +16,24 @@ import java.util.Base64
 
 /** The initial image reader contract is XML drawable inflation; raw bitmap readers stay excluded. */
 object RuntimeImageReferences {
-    fun audit(classes: Map<String, ByteArray>, namespace: String, names: Set<String>, xml: Map<String, String> = emptyMap()): Map<String, Set<String>> {
+    fun audit(classes: Map<String, ByteArray>, namespace: String, names: Set<String>, xml: Map<String, String> = emptyMap(),
+        adaptCodeReaders: Boolean = false, hierarchy: Map<String, ByteArray> = emptyMap()): Map<String, Set<String>> {
         if (names.isEmpty()) return emptyMap()
         val reasons = names.associateWith { linkedSetOf<String>() }.toMutableMap()
         val symbolOwner = namespace.replace('.', '/') + "/R\$drawable"
-        val symbols = classes[symbolOwner]?.let { bytes -> ClassNode().also { ClassReader(bytes).accept(it, ClassReader.SKIP_CODE) } }
+        val symbols = (hierarchy[symbolOwner] ?: classes[symbolOwner])?.let { bytes -> ClassNode().also { ClassReader(bytes).accept(it, ClassReader.SKIP_CODE) } }
         val ids = symbols?.fields.orEmpty().filter { it.name in names && it.value is Int }.associate { it.value as Int to it.name }
         val bitmapContracts = linkedSetOf<String>()
         val parents = mutableMapOf<String, String?>()
         (names - ids.values.toSet()).forEach { reasons.getValue(it).add("MISSING_VARIANT_RESOURCE_SYMBOL") }
+        val nodes = linkedMapOf<String, ClassNode>()
         classes.forEach { (owner, bytes) ->
             if (owner.substringAfterLast('/').startsWith("R$")) return@forEach
             val node = ClassNode().also { ClassReader(bytes).accept(it, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES) }
+            nodes[owner] = node
             parents[owner] = node.superName
             if (node.methods.any { method -> method.instructions.any { instruction ->
-                instruction is org.objectweb.asm.tree.TypeInsnNode && instruction.desc.endsWith("BitmapDrawable")
+                instruction is org.objectweb.asm.tree.TypeInsnNode && instruction.opcode in setOf(org.objectweb.asm.Opcodes.CHECKCAST, org.objectweb.asm.Opcodes.INSTANCEOF) && instruction.desc.endsWith("BitmapDrawable")
             } }) bitmapContracts.add(owner)
             node.methods.forEach { method -> method.instructions.forEach { instruction ->
                 val selected = when (instruction) {
@@ -38,9 +41,10 @@ object RuntimeImageReferences {
                     is FieldInsnNode -> instruction.name.takeIf { instruction.owner.endsWith("/R\$drawable") && it in names }
                     else -> null
                 }
-                if (selected != null) reasons.getValue(selected).add("BYTECODE_IMAGE_READER:$owner#${method.name}${method.desc}")
+                if (selected != null && !adaptCodeReaders) reasons.getValue(selected).add("BYTECODE_IMAGE_READER:$owner#${method.name}${method.desc}")
             } }
         }
+        if (adaptCodeReaders) RuntimeImageCodeReaders.audit(nodes, hierarchy, namespace, names).forEach { (name, failures) -> reasons.getValue(name).addAll(failures) }
         val androidAttributes = setOf("background", "foreground", "src", "button", "checkMark", "drawable", "drawableStart", "drawableEnd",
             "drawableLeft", "drawableRight", "drawableTop", "drawableBottom")
         val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {

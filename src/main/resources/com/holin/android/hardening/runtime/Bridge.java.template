@@ -75,6 +75,9 @@ public final class Bridge {
         CharSequence value = context.getText(id);
         return value instanceof String ? decode((String) value) : value;
     }
+    public static android.widget.Toast makeToast(android.content.Context context, int id, int duration) {
+        return android.widget.Toast.makeText(context, text(context, id), duration);
+    }
     public static CharSequence text(android.content.res.Resources resources, int id) {
         CharSequence value = resources.getText(id);
         return value instanceof String ? decode((String) value) : value;

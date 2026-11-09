@@ -16,55 +16,71 @@ internal class R8ClassMemberKeepContractAnalyzer {
             .map { candidates -> candidates.minBy(CodeExclusion::evidence) }
             .sortedWith(compareBy({ it.key.canonicalIdentity }, { it.key.kind.name }))
 
-    private fun parseContracts(effectiveRules: String): List<ClassMemberKeepContract> =
-        CLASS_RULE.findAll(stripComments(effectiveRules)).mapNotNull { match ->
+    private fun parseContracts(effectiveRules: String): List<ClassMemberKeepContract> {
+        val rules = stripComments(effectiveRules)
+        return CLASS_RULE.findAll(rules).mapNotNull { match ->
             val directive = match.groupValues[1]
             val modifiers = directive.split(',').drop(1)
-            if (modifiers.any { modifier -> modifier == "allowobfuscation" || modifier !in SUPPORTED_MODIFIERS }) {
-                return@mapNotNull null
-            }
-            val classAccess = accessTokens(match.groupValues[2], CLASS_ACCESS_TOKENS)
+            if (modifiers.any { it == "allowobfuscation" || it !in SUPPORTED_MODIFIERS }) return@mapNotNull null
+            val ownerTokens = match.groupValues[2].trim().split(WHITESPACE).filter(String::isNotEmpty)
+            val annotations = ownerTokens.filter { it.startsWith('@') }.map { it.removePrefix("@") }
+            if (annotations.any { !CLASS_PATTERN.matches(it) }) return@mapNotNull null
+            val classAccess = accessTokens(ownerTokens.filterNot { it.startsWith('@') }.joinToString(" "), CLASS_ACCESS_TOKENS)
                 ?: return@mapNotNull null
-            val classPatterns = match.groupValues[4].split(',').map(String::trim)
-            if (classPatterns.isEmpty() || classPatterns.any { pattern -> !CLASS_PATTERN.matches(pattern) }) {
-                return@mapNotNull null
-            }
+            val preceding = rules.substring(0, match.range.first)
+            val condition = IF_RULE.find(preceding)?.groupValues?.get(1)
+            val rawPatterns = match.groupValues[4].split(',').map(String::trim)
+            val precedingDirective = DIRECTIVE.findAll(preceding).lastOrNull()?.groupValues?.get(1)
+            if (precedingDirective == "if" && (condition !in setOf("*", "**") || rawPatterns != listOf("<1>"))) return@mapNotNull null
+            // <1> refers to the exact class captured by the immediately preceding simple -if.
+            // Unsupported conditional forms are never interpreted as unconditional rules.
+            val classPatterns = rawPatterns.map { if (it == "<1>" && condition != null) condition else it }
+            if (classPatterns.isEmpty() || classPatterns.any { !CLASS_PATTERN.matches(it) }) return@mapNotNull null
             val relation = match.groupValues[5].ifBlank { null }
             val ancestorPattern = match.groupValues[6].ifBlank { null }
-            if (relation != null && (ancestorPattern == null || !CLASS_PATTERN.matches(ancestorPattern))) {
-                return@mapNotNull null
-            }
-            val header = match.value.substringBefore('{').trim().replace(WHITESPACE, " ")
-            ClassMemberKeepContract(
-                header,
-                classAccess,
-                match.groupValues[3],
-                classPatterns,
-                relation,
-                ancestorPattern,
-                "includedescriptorclasses" in modifiers,
-                parseMemberContracts(match.groupValues[7]),
-            )
+            if (relation != null && (ancestorPattern == null || !CLASS_PATTERN.matches(ancestorPattern))) return@mapNotNull null
+            val clauses = match.groupValues[7].split(';').map(String::trim).filter(String::isNotEmpty)
+            val members = clauses.mapNotNull(::memberContract)
+            val conditionalMembers = directive.substringBefore(',') in setOf("-keepclasseswithmembers", "-keepclasseswithmembernames")
+            if (conditionalMembers && (members.size != clauses.size || members.isEmpty())) return@mapNotNull null
+            ClassMemberKeepContract(match.value.substringBefore('{').trim().replace(WHITESPACE, " "),
+                classAccess, annotations, match.groupValues[3], classPatterns, relation, ancestorPattern,
+                "includedescriptorclasses" in modifiers, members, conditionalMembers)
         }.toList()
+    }
 
-    private fun parseMemberContracts(block: String): List<MemberKeepContract> =
-        block.split(';').asSequence()
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .mapNotNull { clause ->
-                when {
-                    clause == "*" -> MemberKeepContract(clause, MemberKind.ALL, emptySet())
-                    clause.endsWith("<fields>") -> accessTokens(
-                        clause.removeSuffix("<fields>").trim(),
-                        FIELD_ACCESS_TOKENS,
-                    )?.let { access -> MemberKeepContract(clause, MemberKind.FIELD, access) }
-                    clause.endsWith("<methods>") -> accessTokens(
-                        clause.removeSuffix("<methods>").trim(),
-                        METHOD_ACCESS_TOKENS,
-                    )?.let { access -> MemberKeepContract(clause, MemberKind.METHOD, access) }
-                    else -> null
-                }
-            }.toList()
+    private fun memberContract(clause: String): MemberKeepContract? {
+        if (clause == "*") return MemberKeepContract(clause, MemberKind.ALL, emptySet(), null, null, null)
+        val tokens = clause.split(WHITESPACE)
+        val annotation = tokens.firstOrNull()?.takeIf { it.startsWith('@') }?.removePrefix("@")
+        if (annotation != null && !CLASS_PATTERN.matches(annotation)) return null
+        val body = if (annotation == null) clause else tokens.drop(1).joinToString(" ")
+        val kind = when {
+            body.endsWith("<fields>") -> MemberKind.FIELD
+            body.endsWith("<methods>") -> MemberKind.METHOD
+            "<init>(" in body -> MemberKind.CONSTRUCTOR
+            '(' !in body && body.split(WHITESPACE).size >= 2 -> MemberKind.FIELD
+            else -> return null
+        }
+        val accessPart: String
+        var name: String? = null
+        var type: String? = null
+        if (kind == MemberKind.CONSTRUCTOR) {
+            if (!body.endsWith("<init>(...)") && !body.endsWith("<init>()")) return null
+            accessPart = body.substringBefore("<init>").trim()
+            name = if (body.endsWith("<init>()")) "()V" else null
+        } else if (body.endsWith("<fields>") || body.endsWith("<methods>")) {
+            accessPart = body.substringBefore('<').trim()
+        } else {
+            val parts = body.split(WHITESPACE)
+            name = parts.last()
+            type = parts[parts.size - 2]
+            if (!Regex("[A-Za-z_$][A-Za-z0-9_$*?]*").matches(name)) return null
+            accessPart = parts.dropLast(2).joinToString(" ")
+        }
+        val access = accessTokens(accessPart, if (kind == MemberKind.FIELD) FIELD_ACCESS_TOKENS else METHOD_ACCESS_TOKENS) ?: return null
+        return MemberKeepContract(clause, kind, access, annotation, name, type)
+    }
 
     private fun stripComments(rules: String): String = rules.lineSequence().joinToString("\n") { line ->
         line.substringBefore('#')
@@ -79,15 +95,21 @@ internal class R8ClassMemberKeepContractAnalyzer {
     private data class ClassMemberKeepContract(
         val header: String,
         val classAccess: Set<String>,
+        val annotations: List<String>,
         val classKind: String,
         val classPatterns: List<String>,
         val relation: String?,
         val ancestorPattern: String?,
         val includeDescriptorClasses: Boolean,
         val members: List<MemberKeepContract>,
+        val conditionalMembers: Boolean,
     ) {
         fun matchesOwner(owner: BytecodeClass, bytecode: BytecodeInventory): Boolean {
             if (!matchesAccess(owner.access, classAccess) || !matchesKind(owner.access)) return false
+            if (annotations.any { pattern -> owner.annotations.none { matchesClassPattern(pattern, it.removePrefix("L").removeSuffix(";")) } }) return false
+            if (conditionalMembers && members.any { member ->
+                owner.fields.none(member::matchesField) && owner.methods.none(member::matchesMethod)
+            }) return false
             if (classPatterns.none { pattern -> matchesClassPattern(pattern, owner.internalName) }) return false
             val ancestor = ancestorPattern ?: return relation == null
             return matchesHierarchy(owner, ancestor, bytecode)
@@ -121,6 +143,7 @@ internal class R8ClassMemberKeepContractAnalyzer {
             // ProGuard's "class" keyword matches classes and interfaces.
             "class" -> true
             "interface" -> access and Opcodes.ACC_INTERFACE != 0
+            "@interface" -> access and Opcodes.ACC_ANNOTATION != 0
             "enum" -> access and Opcodes.ACC_ENUM != 0
             else -> false
         }
@@ -130,21 +153,33 @@ internal class R8ClassMemberKeepContractAnalyzer {
         val clause: String,
         val kind: MemberKind,
         val access: Set<String>,
+        val annotation: String?,
+        val name: String?,
+        val type: String?,
     ) {
-        fun matchesField(field: BytecodeField): Boolean =
-            kind in setOf(MemberKind.ALL, MemberKind.FIELD) && matchesAccess(field.access, access)
+        private fun annotated(values: Set<String>): Boolean = annotation == null || values.any {
+            matchesClassPattern(annotation, it.removePrefix("L").removeSuffix(";"))
+        }
+        fun matchesField(field: BytecodeField): Boolean = kind in setOf(MemberKind.ALL, MemberKind.FIELD) &&
+            matchesAccess(field.access, access) && annotated(field.annotations) &&
+            (name == null || matchesClassPattern(name, field.name)) &&
+            (type == null || type == "***" || type in setOf("**", "*") && field.descriptor.startsWith("L") || Type.getType(field.descriptor).className == type)
 
         fun matchesMethod(method: BytecodeMethod): Boolean =
-            kind in setOf(MemberKind.ALL, MemberKind.METHOD) && matchesAccess(method.access, access)
+            (kind == MemberKind.ALL || kind == MemberKind.METHOD && method.name !in setOf("<init>", "<clinit>") ||
+                kind == MemberKind.CONSTRUCTOR && method.name == "<init>" && (name == null || name == method.descriptor)) &&
+                matchesAccess(method.access, access) && annotated(method.annotations)
     }
 
-    private enum class MemberKind { ALL, FIELD, METHOD }
+    private enum class MemberKind { ALL, FIELD, METHOD, CONSTRUCTOR }
 
     private companion object {
         val WHITESPACE = Regex("\\s+")
+        val DIRECTIVE = Regex("""(?m)^\s*-([a-z]+)\b""")
+        val IF_RULE = Regex("""-if\s+class\s+([^\s{]+)\s*\z""")
         val CLASS_RULE = Regex(
-            """(?ms)^\s*(-keep(?:names)?(?:,[a-z]+)*)\s+((?:(?:!?[a-z]+|@\S+)\s+)*)""" +
-                """(class|interface|enum)\s+([^\s{]+(?:\s*,\s*[^\s{]+)*)""" +
+            """(?ms)^\s*(-keep(?:names|classeswithmembers|classeswithmembernames)?(?:,[a-z]+)*)\s+((?:(?:!?[a-z]+|@\S+)\s+)*)""" +
+                """(class|@interface|interface|enum)\s+([^\s{]+(?:\s*,\s*[^\s{]+)*)""" +
                 """(?:\s+(extends|implements)\s+([^\s,{]+))?\s*(?:\{([^}]*)})?""",
         )
         val CLASS_PATTERN = Regex("[A-Za-z_][A-Za-z0-9_.$*?]*(?:\\.[A-Za-z0-9_.$*?]+)*|\\*\\*?")

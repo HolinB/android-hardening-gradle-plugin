@@ -31,6 +31,8 @@ class OwnedResourceInventoryBuilder(
     private val valueResourcesEnabled: Boolean = false,
 ) {
     private val root = repositoryRoot.toAbsolutePath().normalize()
+    private val classifications = mutableListOf<Map<String, Any>>()
+    val classificationReport: List<Map<String, Any>> get() = classifications.toList()
 
     fun scanSourceNames(): List<OwnedResourceSourceName> {
         return selectedSourceVariants()
@@ -70,6 +72,7 @@ class OwnedResourceInventoryBuilder(
     }
 
     fun build(resourcesPb: ByteArray, aabEntries: Map<String, ByteArray>): List<ResourceInventoryEntry> {
+        classifications.clear()
         val variants = selectedSourceVariants()
         val owned = variants.groupBy { it.type to it.name }
             .mapValues { (_, contenders) -> contenders.minWith(sourcePriorityComparator()) }
@@ -81,6 +84,7 @@ class OwnedResourceInventoryBuilder(
             throw IllegalArgumentException("resources.pb is not a valid AAPT2 ResourceTable", failure)
         }
         val output = mutableListOf<ResourceInventoryEntry>()
+        val observed = linkedSetOf<Pair<ResourceType, String>>()
         table.packageList.forEach { resourcePackage ->
             require(resourcePackage.hasPackageId()) { "resources.pb package is missing its ID" }
             resourcePackage.typeList.forEach typeLoop@ { tableType ->
@@ -88,6 +92,7 @@ class OwnedResourceInventoryBuilder(
                 require(tableType.hasTypeId()) { "resources.pb type ${tableType.name} is missing its ID" }
                 tableType.entryList.forEach entryLoop@ { tableEntry ->
                     val source = owned[type to tableEntry.name] ?: return@entryLoop
+                    observed += type to tableEntry.name
                     require(tableEntry.hasEntryId()) { "resources.pb entry ${tableType.name}/${tableEntry.name} is missing its ID" }
                     val resourceId = (resourcePackage.packageId.id shl 24) or
                         (tableType.typeId.id shl 16) or tableEntry.entryId.id
@@ -96,7 +101,26 @@ class OwnedResourceInventoryBuilder(
                         addAll(AaptResourceEntryCompat.flagDisabledConfigValues(tableEntry))
                         addAll(AaptResourceEntryCompat.readwriteConfigValues(tableEntry))
                     }
+                    if (configs.isEmpty()) {
+                        classifications += mapOf("type" to type.directoryName, "name" to tableEntry.name, "kind" to "REMOVED_BY_SHRINKER")
+                        return@entryLoop
+                    }
                     if (type == ResourceType.STYLE || type.isValue) {
+                        configs.forEach { config ->
+                            require(config.hasValue() && (config.value.hasItem() || config.value.hasCompoundValue())) {
+                                "owned ${type.directoryName}/${tableEntry.name} has a malformed value configuration"
+                            }
+                            val item = config.value.item
+                            if (item.hasFile()) require(aabEntries.containsKey("base/${item.file.path}")) {
+                                "owned resource table path is missing from AAB: base/${item.file.path}"
+                            }
+                            classifications += mapOf("type" to type.directoryName, "name" to tableEntry.name,
+                                "qualifier" to config.config.toResourceQualifier(), "kind" to when {
+                                    item.hasFile() -> "DIRECT_FILE"
+                                    item.hasRef() -> "ALIAS_PRESERVED"
+                                    else -> "INLINE_VALUE_PRESERVED"
+                                })
+                        }
                         if (type.isValue && configs.any { it.value.item.hasFile() }) return@entryLoop
                         require(configs.isNotEmpty()) { "owned style ${tableEntry.name} has no table values" }
                         configs.forEach { config ->
@@ -113,14 +137,23 @@ class OwnedResourceInventoryBuilder(
                         }
                     } else {
                         val fileConfigs = configs.mapNotNull { config ->
+                            require(config.hasValue() && config.value.hasItem()) {
+                                "owned ${type.directoryName}/${tableEntry.name} has a malformed non-file configuration"
+                            }
+                            if (!config.value.item.hasFile()) {
+                                require(config.value.item.hasRef() || config.value.item.hasPrim()) {
+                                    "owned ${type.directoryName}/${tableEntry.name} has an unsupported non-file configuration"
+                                }
+                                classifications += mapOf("type" to type.directoryName, "name" to tableEntry.name,
+                                    "qualifier" to config.config.toResourceQualifier(), "kind" to
+                                        if (config.value.item.hasRef()) "ALIAS_PRESERVED" else "INLINE_VALUE_PRESERVED")
+                                return@mapNotNull null
+                            }
                             val file = config.takeIf(Resources.ConfigValue::hasValue)?.value
                                 ?.takeIf(Resources.Value::hasItem)?.item
                                 ?.takeIf(Resources.Item::hasFile)?.file
                                 ?: return@mapNotNull null
                             config to file.path
-                        }
-                        require(fileConfigs.isNotEmpty()) {
-                            "owned ${type.directoryName}/${tableEntry.name} has no direct file reference"
                         }
                         fileConfigs.forEach { (_, tablePath) ->
                             val qualifier = fileQualifier(tablePath, type)
@@ -129,6 +162,8 @@ class OwnedResourceInventoryBuilder(
                             val bytes = requireNotNull(aabEntries[aabPath]) {
                                 "owned resource table path is missing from AAB: $aabPath"
                             }
+                            classifications += mapOf("type" to type.directoryName, "name" to tableEntry.name,
+                                "qualifier" to qualifier, "kind" to "DIRECT_FILE", "path" to aabPath)
                             output += ResourceInventoryEntry(
                                 qualifiedSource.module,
                                 resourceId,
@@ -153,7 +188,12 @@ class OwnedResourceInventoryBuilder(
                 }
             }
         }
-        require(output.isNotEmpty()) { "owned resources could not be joined to resources.pb" }
+        (owned.keys - observed).sortedWith(compareBy({ it.first.name }, { it.second })).forEach { (type, name) ->
+            classifications += mapOf("type" to type.directoryName, "name" to name, "kind" to "REMOVED_BY_SHRINKER")
+        }
+        require(output.isNotEmpty() || classifications.isNotEmpty() && classifications.all {
+            it["kind"] in setOf("REMOVED_BY_SHRINKER", "ALIAS_PRESERVED", "INLINE_VALUE_PRESERVED")
+        }) { "owned resources could not be joined to resources.pb" }
         return output.sortedWith(compareBy(ResourceInventoryEntry::type, ResourceInventoryEntry::name, ResourceInventoryEntry::qualifier))
     }
 

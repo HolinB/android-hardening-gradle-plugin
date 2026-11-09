@@ -1,4 +1,8 @@
-# Android Hardening Gradle Plugin 1.5.4
+# Android Hardening Gradle Plugin 1.5.5
+
+1.5.5 includes precise generic ViewBinding contracts, resource shrinker compatibility, resolved consumer naming contracts, final signed-artifact authentication, opt-in Toast/image reader support, and runtime analyzer collection-query and bounded read-cache optimizations. See the [1.5.5 integration guide](docs/PLUGIN_GUIDE_1_5_5_ZH.md) and [real-project validation](docs/HARDENING_REAL_PROJECT_VALIDATION_2026_11_09_ZH.md). Fixed-input analyzer gains do not establish a consistent improvement in complete application builds. This version provides source and a local portable Maven package; remote publication, device checks and business acceptance are recorded separately. Historical release instructions below retain their stated artifact versions.
+
+The 1.5.5 local package is `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip`, with its outer checksum in `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip.sha256`. Verify the checksum, extract the package, check its internal `SHA256SUMS`, then use plugin version `1.5.5` and the extracted `repository`.
 
 Selected hardening builds now generate isolated junk payload by default: 100 ordinary classes,
 eight disabled, non-exported Activities, ten generated methods per class, layouts and 40 each

@@ -50,13 +50,15 @@ data class OwnedArtifactAnalysisRequest(
     val ownedDescriptors: Collection<String>,
     val ordinaryOwnedResources: Map<OwnedResourceKey, OwnedResourceLocation>,
     val hardenedOwnedResources: Map<OwnedResourceKey, OwnedResourceLocation>,
+    val noTransformableResources: Boolean = false,
 ) {
     init {
         require(ownedDescriptors.isNotEmpty()) { "owned descriptors must not be empty" }
         require(ownedDescriptors.size == ownedDescriptors.toSet().size) { "owned descriptors must not contain duplicates" }
         require(ownedDescriptors.all(OWNED_DESCRIPTOR::matches)) { "owned descriptors must be exact class descriptors" }
-        require(ordinaryOwnedResources.isNotEmpty() && hardenedOwnedResources.isNotEmpty()) {
-            "owned resource locations must not be empty"
+        require(if (noTransformableResources) ordinaryOwnedResources.isEmpty() && hardenedOwnedResources.isEmpty()
+            else ordinaryOwnedResources.isNotEmpty() && hardenedOwnedResources.isNotEmpty()) {
+            "owned resource locations must match their explicit transformable state"
         }
         requireUniqueResourceLocations(ordinaryOwnedResources, "ordinary")
         requireUniqueResourceLocations(hardenedOwnedResources, "hardened")

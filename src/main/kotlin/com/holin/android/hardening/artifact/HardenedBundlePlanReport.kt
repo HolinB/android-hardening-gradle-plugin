@@ -249,6 +249,8 @@ data class PlannedDexMethod(
     }
 }
 
+enum class ResourceTransformationStatus { TRANSFORMED, NO_TRANSFORMABLE }
+
 data class PlannedResourceSummary(
     val inventoryVariantCount: Int,
     val renamedResourceCount: Int,
@@ -273,18 +275,27 @@ data class PlannedResourceSummary(
     val corpusImageCount: Int = 0,
     val imageFormatCoverage: List<PlannedImageFormatCoverage> = emptyList(),
     val bitmapMode: BitmapMode = BitmapMode.LEGACY_PERCEPTUAL,
+    val transformationStatus: ResourceTransformationStatus = ResourceTransformationStatus.TRANSFORMED,
 ) {
     init {
-        require(inventoryVariantCount > 0) { "owned resource inventory must not be empty" }
-        require(renamedResourceCount == renames.size && renamedResourceCount > 0) {
-            "at least one effective resource rename is required"
-        }
+        require(renamedResourceCount == renames.size) { "resource rename accounting is inconsistent" }
         require(renamedFileCount == renames.sumOf(PlannedResourceRename::renamedFileCount)) {
             "renamed resource path accounting is inconsistent"
         }
         requireSha256(resourcesPbInputSha256, "resources.pb input hash")
         requireSha256(resourcesPbOutputSha256, "resources.pb output hash")
-        require(resourcesPbInputSha256 != resourcesPbOutputSha256) { "resources.pb transformation is ineffective" }
+        if (transformationStatus == ResourceTransformationStatus.NO_TRANSFORMABLE) {
+            require(inventoryVariantCount == 0 && renamedResourceCount == 0 && renamedFileCount == 0 &&
+                images.isEmpty() && eligibleImageBytes == 0L && transformedImageBytes == 0L &&
+                diversifiedProtoXmlCount == 0 && corpusImageCount == 0 && imageFormatCoverage.isEmpty()) {
+                "no-transformable resource plan must contain no owned inventory or transformations"
+            }
+            require(resourcesPbInputSha256 == resourcesPbOutputSha256) { "no-transformable resource plan changed resources.pb" }
+        } else {
+            require(inventoryVariantCount > 0) { "owned resource inventory must not be empty" }
+            require(renamedResourceCount > 0) { "at least one effective resource rename is required" }
+            require(resourcesPbInputSha256 != resourcesPbOutputSha256) { "resources.pb transformation is ineffective" }
+        }
         requireUnitInterval(minimumImageCoverage, "minimumImageCoverage")
         require(minimumImageSsim.isFinite() && minimumImageSsim in 0.995..1.0) {
             "minimumImageSsim must be in 0.995..1.0"
@@ -578,7 +589,8 @@ object HardenedBundlePlanReportCodec {
     }
 
     private fun StringBuilder.appendResources(resources: PlannedResourceSummary, schemaVersion: Int) {
-        append("{\"inventoryVariantCount\":").append(resources.inventoryVariantCount)
+        append("{\"transformationStatus\":").append(json(resources.transformationStatus.name))
+        append(",\"inventoryVariantCount\":").append(resources.inventoryVariantCount)
         append(",\"renamedResourceCount\":").append(resources.renamedResourceCount)
         append(",\"renamedFileCount\":").append(resources.renamedFileCount)
         append(",\"resourcesPbInputSha256\":").append(json(resources.resourcesPbInputSha256))
@@ -765,7 +777,7 @@ object HardenedBundlePlanReportCodec {
         } else {
             emptySet()
         }
-        value.exactKeys(RESOURCE_KEYS, optional + if (schemaVersion < 3) setOf("bitmapMode") else emptySet(), "resources")
+        value.exactKeys(RESOURCE_KEYS, optional + setOf("transformationStatus") + if (schemaVersion < 3) setOf("bitmapMode") else emptySet(), "resources")
         return PlannedResourceSummary(
             value.planInt("inventoryVariantCount"),
             value.planInt("renamedResourceCount"),
@@ -792,6 +804,7 @@ object HardenedBundlePlanReportCodec {
                 decodeFormatCoverage(item, index)
             },
             if (schemaVersion >= 3) BitmapMode.valueOf(value.planString("bitmapMode")) else BitmapMode.LEGACY_PERCEPTUAL,
+            if (value.containsKey("transformationStatus")) ResourceTransformationStatus.valueOf(value.planString("transformationStatus")) else ResourceTransformationStatus.TRANSFORMED,
         )
     }
 
@@ -912,7 +925,7 @@ object HardenedBundlePlanReportCodec {
         "methodId", "originalInstructionCount", "simHashDistance", "opaqueDiamondCount",
     )
     private val RESOURCE_KEYS = setOf(
-        "inventoryVariantCount", "renamedResourceCount", "renamedFileCount", "resourcesPbInputSha256",
+        "transformationStatus", "inventoryVariantCount", "renamedResourceCount", "renamedFileCount", "resourcesPbInputSha256",
         "resourcesPbOutputSha256", "minimumImageCoverage", "minimumImageSsim", "minimumImagePHashDistance",
         "eligibleImageCount", "transformedImageCount", "imageCoverage", "eligibleImageBytes",
         "transformedImageBytes", "imageByteCoverage", "transformedPngCount", "transformedWebpCount",

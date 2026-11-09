@@ -84,6 +84,7 @@ class OwnedArtifactComparisonRunner internal constructor(
                 baseline.artifacts.hardenedAab,
                 analysisRequest.hardenedOwnedResources,
             ),
+            analysisRequest.noTransformableResources,
         )
         val (baselineOrdinary, baselineHardened) = analyzer(baselineRequest)
         val baselineReport = scorer(baselineOrdinary, baselineHardened)

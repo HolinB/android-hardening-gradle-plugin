@@ -1,3 +1,15 @@
+# Android Hardening Gradle Plugin 1.5.5
+
+- Generate exact generic ViewBinding reflection rules during existing code mapping, preserving concrete bindings, static `inflate` and the required generic hierarchy while allowing class renaming. Unproven raw/Object bindings fail before R8.
+- Classify direct resource files, aliases, inline values and shrinker-removed entries independently; preserve legitimate non-file configurations and continue rejecting missing or malformed real inputs.
+- Include resolved dependency consumer rules in naming decisions, including supported conditional Gson members, annotations and inheritance contracts. Keep durable mapping lineage.
+- Add opt-in `runtimeProtection.adaptToastResourceCalls` and `runtimeProtection.images.adaptCodeReaders`, both defaulting to false. Prove owned-module R namespaces against current merged IDs and reject unresolved image readers, external dispatch and concrete drawable-type dependencies.
+- Add invocation-bound `delivery-verification.json` for signed AAB/APK, mapping and report hashes. Authenticate final archived runtime strings across configurations, original image bytes and asset bytes; AAB-only reports explicitly exclude old APKs.
+- Precompute immutable method facts while retaining ASM source propagation, closed receiver proofs and fixed-point convergence. Optional memoization, allocation and resolved-target narrowing experiments were rolled back without repeatable performance evidence. Performance evidence and device/business acceptance remain separate from source and contract verification.
+- Stage local portable repositories under their version to preserve older candidate directories. See [1.5.5 integration guide](docs/PLUGIN_GUIDE_1_5_5_ZH.md).
+
+- Avoid eager receiver-container unions and cache bounded read dependencies within one runtime analysis. Invalidate on missing or changed summaries, later container writes and capacity overflow; resource-reading methods retain full analysis. Fixed-input results and real-project build measurements are documented separately, with no claim of consistent full-build speedup. See [performance analysis](docs/HARDENING_BUILD_PERFORMANCE_2026_11_08_ZH.md) and [real-project validation](docs/HARDENING_REAL_PROJECT_VALIDATION_2026_11_09_ZH.md).
+
 # Android Hardening Gradle Plugin 1.5.4
 
 - Connect every generated computation method to Application construction through a guarded, bounded call tree. Preserve custom constructor bytecode with an inverse proof, retain exact R8 rules, and verify the Application-to-payload calls in delivered DEX. Generator version 2 records dispatcher metadata and call-injection evidence separately from payload counts.

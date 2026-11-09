@@ -60,22 +60,34 @@ class BytecodeClass(
     methods: Collection<BytecodeMethod>,
     val kotlinMetadataKind: Int? = null,
     val kotlinMetadataExtraString: String? = null,
+    val genericSignature: String? = null,
+    val genericViewBindingReflection: Boolean = false,
+    val unresolvedGenericViewBindingReflection: Boolean = false,
+    genericViewBindingReflectionParameters: Collection<Int> = emptySet(),
+    genericViewBindingReflectionSignatures: Collection<String> = emptySet(),
 ) {
     val interfaces: List<String> = immutableList(interfaces)
     val annotations: Set<String> = immutableSet(annotations)
     val fields: List<BytecodeField> = immutableList(fields)
     val methods: List<BytecodeMethod> = immutableList(methods)
+    val genericViewBindingReflectionParameters: Set<Int> = immutableSet(genericViewBindingReflectionParameters)
+    val genericViewBindingReflectionSignatures: Set<String> = immutableSet(genericViewBindingReflectionSignatures)
     fun withSourceFile(file: String?) = BytecodeClass(internalName, modulePath, file, sourcePath, access, superName,
-        interfaces, annotations, fields, methods, kotlinMetadataKind, kotlinMetadataExtraString)
+        interfaces, annotations, fields, methods, kotlinMetadataKind, kotlinMetadataExtraString, genericSignature, genericViewBindingReflection, unresolvedGenericViewBindingReflection, genericViewBindingReflectionParameters, genericViewBindingReflectionSignatures)
     fun withSourcePath(path: Path) = BytecodeClass(internalName, modulePath, sourceFile, path, access, superName,
-        interfaces, annotations, fields, methods, kotlinMetadataKind, kotlinMetadataExtraString)
+        interfaces, annotations, fields, methods, kotlinMetadataKind, kotlinMetadataExtraString, genericSignature, genericViewBindingReflection, unresolvedGenericViewBindingReflection, genericViewBindingReflectionParameters, genericViewBindingReflectionSignatures)
     override fun equals(other: Any?) = other is BytecodeClass && internalName == other.internalName &&
         modulePath == other.modulePath && sourceFile == other.sourceFile && sourcePath == other.sourcePath &&
         access == other.access && superName == other.superName && interfaces == other.interfaces &&
         annotations == other.annotations && fields == other.fields && methods == other.methods &&
-        kotlinMetadataKind == other.kotlinMetadataKind && kotlinMetadataExtraString == other.kotlinMetadataExtraString
+        kotlinMetadataKind == other.kotlinMetadataKind && kotlinMetadataExtraString == other.kotlinMetadataExtraString &&
+        genericSignature == other.genericSignature && genericViewBindingReflection == other.genericViewBindingReflection &&
+        unresolvedGenericViewBindingReflection == other.unresolvedGenericViewBindingReflection &&
+        genericViewBindingReflectionParameters == other.genericViewBindingReflectionParameters &&
+        genericViewBindingReflectionSignatures == other.genericViewBindingReflectionSignatures
     override fun hashCode() = listOf(internalName, modulePath, sourceFile, sourcePath, access, superName, interfaces,
-        annotations, fields, methods, kotlinMetadataKind, kotlinMetadataExtraString).hashCode()
+        annotations, fields, methods, kotlinMetadataKind, kotlinMetadataExtraString, genericSignature, genericViewBindingReflection,
+        unresolvedGenericViewBindingReflection, genericViewBindingReflectionParameters, genericViewBindingReflectionSignatures).hashCode()
 }
 
 class BytecodeInventory(

@@ -19,10 +19,11 @@ class ResourcePseudowordAllocator(
         require(namespace.isNotBlank()) { "resource namespace must not be blank" }
     }
 
-    fun allocate(inventory: Collection<ResourceInventoryEntry>, generation: Long): ResourcePseudowordAllocation {
+    fun allocate(inventory: Collection<ResourceInventoryEntry>, generation: Long, noTransformableResources: Boolean = false): ResourcePseudowordAllocation {
         require(generation > 0) { "resource generation must be positive" }
+        require(!noTransformableResources || inventory.isEmpty()) { "no-transformable resource allocation must have an empty inventory" }
         val groups = inventory.groupBy { Triple(it.module, it.type, it.name) }
-        require(groups.isNotEmpty()) { "resource pseudoword allocation requires an owned inventory" }
+        require(groups.isNotEmpty() || noTransformableResources) { "resource pseudoword allocation requires an owned inventory" }
         groups.values.forEach { variants ->
             require(variants.map(ResourceInventoryEntry::resourceId).distinct().size == 1) {
                 "resource qualifier variants have conflicting IDs"

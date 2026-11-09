@@ -10,8 +10,8 @@ import org.objectweb.asm.tree.FieldInsnNode
 import org.objectweb.asm.tree.MethodInsnNode
 import org.objectweb.asm.tree.MethodNode
 import org.objectweb.asm.tree.analysis.Analyzer
-import org.objectweb.asm.tree.analysis.SourceInterpreter
 import org.objectweb.asm.tree.analysis.SourceValue
+import org.objectweb.asm.tree.analysis.SourceInterpreter
 
 data class RuntimeAdaptation(
     val classes: Map<String, ByteArray>,
@@ -67,12 +67,55 @@ object RuntimeBytecodeAdapter {
         } ?: nodes[rOwner]
         val namesById = symbolNode?.fields.orEmpty().filter { it.name in selected && it.desc == "I" && it.value is Int }
             .groupBy { it.value as Int }.mapValues { (_, values) -> values.mapTo(linkedSetOf()) { it.name } }
+        val provenResourceFields = linkedSetOf<String>()
+        (hierarchy.filterKeys { it.endsWith("/R\$string") } + mapOf(rOwner to (hierarchy[rOwner] ?: classes[rOwner] ?: byteArrayOf())))
+            .forEach { (owner, bytes) ->
+                if (bytes.isNotEmpty()) {
+                    val symbol = ClassNode().also { ClassReader(bytes).accept(it, ClassReader.SKIP_CODE) }
+                    symbol.fields.filter { it.name in selected && it.desc == "I" && it.value is Int && it.name in namesById[it.value].orEmpty() }
+                        .forEach { provenResourceFields += "$owner#${it.name}" }
+                }
+            }
+        val literalFields = java.util.IdentityHashMap<AbstractInsnNode, FieldInsnNode>()
+        val literalOrigins = java.util.IdentityHashMap<AbstractInsnNode, Set<String>>()
+        fun isContainerAllocation(instruction: AbstractInsnNode): Boolean = instruction.opcode == Opcodes.ANEWARRAY ||
+            (instruction is org.objectweb.asm.tree.IntInsnNode && instruction.opcode == Opcodes.NEWARRAY && instruction.operand == Opcodes.T_INT) ||
+            (instruction is org.objectweb.asm.tree.TypeInsnNode && instruction.opcode == Opcodes.NEW && instruction.desc == "java/util/ArrayList")
+        data class MethodFacts(val calls: List<MethodInsnNode>, val fields: List<FieldInsnNode>,
+            val directResource: Boolean, val containerAllocation: Boolean, val identifierCall: Boolean)
+        val methodFacts = java.util.IdentityHashMap<MethodNode, MethodFacts>()
+        nodes.values.forEach { node -> node.methods.forEach { method ->
+            val calls = arrayListOf<MethodInsnNode>()
+            val fields = arrayListOf<FieldInsnNode>()
+            var directResource = false
+            var containerAllocation = false
+            var identifierCall = false
+            method.instructions.forEach { instruction ->
+                if (isContainerAllocation(instruction)) containerAllocation = true
+                when (instruction) {
+                    is MethodInsnNode -> { calls += instruction; if (instruction.name == "getIdentifier") identifierCall = true }
+                    is FieldInsnNode -> {
+                        fields += instruction
+                        if (instruction.owner.endsWith("/R\$string") && instruction.name in selected) {
+                            directResource = true
+                            if (instruction.opcode == Opcodes.GETSTATIC) {
+                                literalFields[instruction] = instruction
+                                literalOrigins[instruction] = setOf(instruction.name)
+                            }
+                        }
+                    }
+                    is org.objectweb.asm.tree.LdcInsnNode -> namesById[instruction.cst]?.let { literalOrigins[instruction] = it; directResource = true }
+                }
+            }
+            methodFacts[method] = MethodFacts(calls.toList(), fields.toList(), directResource, containerAllocation, identifierCall)
+        } }
         val unsafe = mutableMapOf<String, MutableSet<String>>()
         val candidates = mutableMapOf<MethodInsnNode, Pair<MutableSet<String>, String>>()
         val usedFields = linkedSetOf<FieldInsnNode>()
         val readers = linkedSetOf<MethodInsnNode>()
         val generalStrings = linkedMapOf<MethodInsnNode, String>()
         val textSetters = linkedMapOf<MethodInsnNode, String>()
+        val toastCalls = linkedMapOf<MethodInsnNode, String>()
         val sites = linkedMapOf<AbstractInsnNode, RuntimeReaderCall>()
         val locations = java.util.IdentityHashMap<AbstractInsnNode, Map<String, Any>>()
         var locationOwner = ""
@@ -107,6 +150,9 @@ object RuntimeBytecodeAdapter {
         val parameterDependencies = mutableMapOf<AbstractInsnNode, Set<Int>>()
         val programFields = nodes.flatMap { (owner, node) -> node.fields.map { "$owner#${it.name}:${it.desc}" } }.toSet()
         val programMethods = nodes.flatMap { (owner, node) -> node.methods.map { "$owner#${it.name}${it.desc}" to it } }.toMap()
+        val readCache = RuntimeAnalysisReadCache(programMethods.values.asSequence()
+            .filter { it.instructions.size() >= 512 && !methodFacts.getValue(it).directResource && !methodFacts.getValue(it).identifierCall }
+            .sortedByDescending { it.instructions.size() }.take(32).toSet())
         val implementations = programMethods.keys.groupBy { it.substringAfter('#') }
         val dispatchCache = mutableMapOf<String, List<String>>()
         fun subtype(owner: String, ancestor: String, seen: MutableSet<String> = hashSetOf()): Boolean {
@@ -125,25 +171,33 @@ object RuntimeBytecodeAdapter {
                 possible.distinct().filter { programMethods.getValue(it).access and Opcodes.ACC_ABSTRACT == 0 }
             }
         }
-        fun isContainerAllocation(instruction: AbstractInsnNode): Boolean = instruction.opcode == Opcodes.ANEWARRAY ||
-            (instruction is org.objectweb.asm.tree.IntInsnNode && instruction.opcode == Opcodes.NEWARRAY && instruction.operand == Opcodes.T_INT) ||
-            (instruction is org.objectweb.asm.tree.TypeInsnNode && instruction.opcode == Opcodes.NEW && instruction.desc == "java/util/ArrayList")
         // Empty factories and field initializers must establish identities before a caller
         // inserts a selected ID. Waiting for a tainted argument would miss these origins.
         if (selected.isNotEmpty()) nodes.forEach { (owner, node) -> node.methods.forEach { method ->
-            if (method.instructions.any(::isContainerAllocation)) relevantMethods += "$owner#${method.name}${method.desc}"
+            if (methodFacts.getValue(method).containerAllocation) relevantMethods += "$owner#${method.name}${method.desc}"
         } }
-        fun containers(value: SourceValue): RuntimeContainerOrigins.Snapshot {
-            val sources = arrayListOf<RuntimeContainerOrigins.Snapshot?>()
+        fun forEachContainerSource(value: SourceValue, action: (RuntimeContainerOrigins.Snapshot) -> Unit) {
             value.insns.forEach { instruction ->
-                sources += containerAliases[instruction]
+                readCache.read(containerAliases, instruction)?.let(action)
                 when (instruction) {
-                    is FieldInsnNode -> sources += containerFields["${instruction.owner}#${instruction.name}:${instruction.desc}"]
-                    is MethodInsnNode -> targets(instruction).forEach { sources += containerReturns[it] }
+                    is FieldInsnNode -> readCache.read(containerFields, "${instruction.owner}#${instruction.name}:${instruction.desc}")?.let(action)
+                    is MethodInsnNode -> targets(instruction).forEach { readCache.read(containerReturns, it)?.let(action) }
                 }
-                if (instruction in containerElements || isContainerAllocation(instruction)) sources += origins.single(instruction)
+                if (readCache.read(containerElements, instruction) != null || isContainerAllocation(instruction)) action(origins.single(instruction))
             }
+        }
+        fun containers(value: SourceValue): RuntimeContainerOrigins.Snapshot {
+            val sources = arrayListOf<RuntimeContainerOrigins.Snapshot>()
+            forEachContainerSource(value) { sources += it }
             return origins.union(sources)
+        }
+        // Existence and name queries need no merged identity set. Materialize the exact
+        // union only when propagating an alias or writing through a container.
+        fun hasContainers(value: SourceValue): Boolean = value.insns.any { instruction ->
+            readCache.read(containerAliases, instruction)?.isNotEmpty() == true ||
+                (instruction is FieldInsnNode && readCache.read(containerFields, "${instruction.owner}#${instruction.name}:${instruction.desc}")?.isNotEmpty() == true) ||
+                (instruction is MethodInsnNode && targets(instruction).any { readCache.read(containerReturns, it)?.isNotEmpty() == true }) ||
+                readCache.read(containerElements, instruction) != null || isContainerAllocation(instruction)
         }
         fun summarySize() = dynamicReturns.values.sumOf { it.size.toLong() } + dynamicFields.values.sumOf { it.size.toLong() } +
             dynamicArguments.values.sumOf { slots -> slots.values.sumOf { it.size.toLong() } } + returnParameters.values.sumOf { it.size.toLong() } +
@@ -166,33 +220,40 @@ object RuntimeBytecodeAdapter {
             issues.getOrPut(name) { linkedSetOf() }.addAll(references)
             unsafe.getOrPut(name) { linkedSetOf() }.addAll(references.map { it.code })
         }
-        fun fields(value: SourceValue): Set<FieldInsnNode> = value.insns.filterIsInstance<FieldInsnNode>()
-            .filter { it.opcode == Opcodes.GETSTATIC && it.owner.endsWith("/R\$string") && it.name in selected }.toSet()
-        fun literalNames(values: List<SourceValue>): Set<String> = values.flatMap { value ->
-            fields(value).map { it.name } + value.insns.filterIsInstance<org.objectweb.asm.tree.LdcInsnNode>()
-                .flatMap { namesById[it.cst].orEmpty() }
-        }.toSet()
+        fun fields(value: SourceValue): Set<FieldInsnNode> = value.insns.mapNotNullTo(linkedSetOf()) { literalFields[it] }
+        fun literalNames(values: List<SourceValue>): Set<String> {
+            val result = linkedSetOf<String>()
+            values.forEach { value -> value.insns.forEach { result.addAll(literalOrigins[it].orEmpty()) } }
+            return result
+        }
         fun dynamic(values: List<SourceValue>): Set<String> {
             val result = linkedSetOf<String>()
             values.forEach { value ->
-                origins.forEachPopulated(containers(value)) { result.addAll(containerElements[it].orEmpty()) }
+                forEachContainerSource(value) { source ->
+                    readCache.observeContents(source, containerElements)
+                    origins.forEachPopulated(source) { result.addAll(readCache.read(containerElements, it).orEmpty()) }
+                }
                 value.insns.forEach { instruction ->
-                    result.addAll(dynamicNames[instruction].orEmpty())
+                    result.addAll(readCache.read(dynamicNames, instruction).orEmpty())
                     when (instruction) {
                         is MethodInsnNode -> if (!(instruction.name == "getIdentifier" && instruction.desc == "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I" &&
-                            base(instruction.owner) == "android/content/res/Resources")) targets(instruction).forEach { result.addAll(dynamicReturns[it].orEmpty()) }
-                        is FieldInsnNode -> result.addAll(dynamicFields["${instruction.owner}#${instruction.name}:${instruction.desc}"].orEmpty())
+                            base(instruction.owner) == "android/content/res/Resources")) targets(instruction).forEach { result.addAll(readCache.read(dynamicReturns, it).orEmpty()) }
+                        is FieldInsnNode -> result.addAll(readCache.read(dynamicFields, "${instruction.owner}#${instruction.name}:${instruction.desc}").orEmpty())
                     }
                 }
             }
             return result
         }
-        fun names(values: List<SourceValue>): Set<String> = literalNames(values) + dynamic(values)
+        fun names(values: List<SourceValue>): Set<String> {
+            val names = literalNames(values) + dynamic(values)
+            if (names.isNotEmpty()) readCache.sawResources()
+            return names
+        }
         fun markFields(values: List<SourceValue>) { usedFields.addAll(values.flatMap(::fields)) }
         fun storeElements(roots: RuntimeContainerOrigins.Snapshot, values: Set<String>) {
             if (roots.isEmpty()) deny(values, "UNRESOLVED_RESOURCE_ID_CONTAINER")
             roots.forEach {
-                val previous = containerElements[it]
+                val previous = readCache.read(containerElements, it)
                 containerElements[it] = when {
                     previous == null -> values
                     previous.containsAll(values) -> previous
@@ -203,16 +264,17 @@ object RuntimeBytecodeAdapter {
         }
         fun modelContainer(call: MethodInsnNode, values: List<SourceValue>): Boolean {
             val signature = "${call.name}${call.desc}"
-            val receiver = values.firstOrNull()?.let(::containers) ?: origins.empty
+            fun receiver() = values.firstOrNull()?.let(::containers) ?: origins.empty
+            fun hasReceiver() = values.firstOrNull()?.let(::hasContainers) == true
             fun fresh(contents: Set<String>) {
                 val root = origins.single(call)
                 storeElements(root, contents)
                 containerAliases[call] = root
             }
-            fun alias(roots: RuntimeContainerOrigins.Snapshot) { containerAliases[call] = origins.union(containerAliases[call], roots) }
+            fun alias(roots: RuntimeContainerOrigins.Snapshot) { containerAliases[call] = origins.union(readCache.read(containerAliases, call), roots) }
             if ((call.owner == "java/lang/Integer" && signature in setOf("valueOf(I)Ljava/lang/Integer;", "intValue()I")) ||
                 (call.owner == "java/lang/Number" && signature == "intValue()I" && targets(call).isEmpty())) {
-                dynamicNames[call] = dynamicNames[call].orEmpty() + names(values)
+                dynamicNames[call] = readCache.read(dynamicNames, call).orEmpty() + names(values)
                 markFields(values)
                 return true
             }
@@ -221,11 +283,11 @@ object RuntimeBytecodeAdapter {
                 (kotlinLists && signature in setOf("listOf([Ljava/lang/Object;)Ljava/util/List;", "mutableListOf([Ljava/lang/Object;)Ljava/util/List;",
                     "arrayListOf([Ljava/lang/Object;)Ljava/util/ArrayList;", "listOf(Ljava/lang/Object;)Ljava/util/List;")) ||
                 (call.owner == "java/util/Collections" && signature == "singletonList(Ljava/lang/Object;)Ljava/util/List;")) {
-                if ((call.owner == "java/util/Arrays" || (kotlinLists && signature == "listOf([Ljava/lang/Object;)Ljava/util/List;")) && receiver.isNotEmpty()) alias(receiver) else fresh(names(values))
+                if ((call.owner == "java/util/Arrays" || (kotlinLists && signature == "listOf([Ljava/lang/Object;)Ljava/util/List;")) && hasReceiver()) alias(receiver()) else fresh(names(values))
                 markFields(values)
                 return true
             }
-            if (call.name == "clone" && call.desc == "()Ljava/lang/Object;" && (call.owner == "java/lang/Object" || call.owner.startsWith("[")) && receiver.isNotEmpty()) {
+            if (call.name == "clone" && call.desc == "()Ljava/lang/Object;" && (call.owner == "java/lang/Object" || call.owner.startsWith("[")) && hasReceiver()) {
                 fresh(names(values)); return true
             }
             if (call.owner == "java/util/Arrays" && signature in setOf("copyOf([II)[I", "copyOf([Ljava/lang/Object;I)[Ljava/lang/Object;")) {
@@ -238,29 +300,29 @@ object RuntimeBytecodeAdapter {
             }
             if (call.owner == "java/util/ArrayList" && call.name == "<init>" && call.desc in setOf("()V", "(I)V", "(Ljava/util/Collection;)V")) {
                 if (call.desc == "(I)V") deny(names(values.drop(1)), "RESOURCE_ID_USED_AS_CONTAINER_SIZE")
-                else storeElements(receiver, names(values.drop(1)))
+                else storeElements(receiver(), names(values.drop(1)))
                 markFields(values); return true
             }
-            if (call.owner in setOf("java/util/List", "java/util/ArrayList", "java/util/Collection", "java/lang/Iterable") && receiver.isNotEmpty()) {
+            if (call.owner in setOf("java/util/List", "java/util/ArrayList", "java/util/Collection", "java/lang/Iterable") && hasReceiver()) {
                 when (signature) {
                     "get(I)Ljava/lang/Object;" -> {
                         deny(names(values.drop(1)), "RESOURCE_ID_USED_AS_CONTAINER_INDEX")
-                        dynamicNames[call] = dynamicNames[call].orEmpty() + names(values.take(1))
+                        dynamicNames[call] = readCache.read(dynamicNames, call).orEmpty() + names(values.take(1))
                     }
                     "add(Ljava/lang/Object;)Z", "add(ILjava/lang/Object;)V", "set(ILjava/lang/Object;)Ljava/lang/Object;" -> {
                         if (values.size == 3) deny(names(listOf(values[1])), "RESOURCE_ID_USED_AS_CONTAINER_INDEX")
-                        if (call.name == "set") dynamicNames[call] = dynamicNames[call].orEmpty() + names(values.take(1))
-                        storeElements(receiver, names(listOf(values.last())))
+                        if (call.name == "set") dynamicNames[call] = readCache.read(dynamicNames, call).orEmpty() + names(values.take(1))
+                        storeElements(receiver(), names(listOf(values.last())))
                     }
-                    "iterator()Ljava/util/Iterator;" -> alias(receiver)
+                    "iterator()Ljava/util/Iterator;" -> alias(receiver())
                     "size()I", "isEmpty()Z" -> Unit
                     else -> return false
                 }
                 markFields(values); return true
             }
-            if (call.owner == "java/util/Iterator" && receiver.isNotEmpty()) {
+            if (call.owner == "java/util/Iterator" && hasReceiver()) {
                 when (signature) {
-                    "next()Ljava/lang/Object;" -> dynamicNames[call] = dynamicNames[call].orEmpty() + names(values)
+                    "next()Ljava/lang/Object;" -> dynamicNames[call] = readCache.read(dynamicNames, call).orEmpty() + names(values)
                     "hasNext()Z" -> Unit
                     else -> return false
                 }
@@ -286,7 +348,8 @@ object RuntimeBytecodeAdapter {
                 locationOwner = owner
                 locationMethod = method
                 locationSource = node.sourceFile
-                if (!readersScanned) method.instructions.filterIsInstance<MethodInsnNode>().forEach { call ->
+                val facts = methodFacts.getValue(method)
+                if (!readersScanned) facts.calls.forEach { call ->
                     val platform = base(call.owner)
                     if (call.opcode == Opcodes.INVOKEVIRTUAL && platform != null &&
                         ((call.name == "getString" && call.desc in setOf("(I)Ljava/lang/String;", "(I[Ljava/lang/Object;)Ljava/lang/String;")) ||
@@ -305,6 +368,10 @@ object RuntimeBytecodeAdapter {
                             textSetters[call] = "android/widget/TextView"
                         }
                     }
+                    if (policy.adaptToastResourceCalls && call.opcode == Opcodes.INVOKESTATIC && call.owner == "android/widget/Toast" &&
+                        call.name == "makeText" && call.desc == "(Landroid/content/Context;II)Landroid/widget/Toast;") {
+                        toastCalls[call] = "android/widget/Toast"
+                    }
                     if (call.owner == "android/content/res/AssetManager") {
                         if (call.opcode == Opcodes.INVOKEVIRTUAL && (
                             (call.name == "open" && call.desc in setOf("(Ljava/lang/String;)Ljava/io/InputStream;", "(Ljava/lang/String;I)Ljava/io/InputStream;")) ||
@@ -316,29 +383,27 @@ object RuntimeBytecodeAdapter {
                             assetReasons += "UNADAPTED_ASSET_READER:$identity"
                         }
                     }
-                    if (call in generalStrings || call in textSetters || call in readers) {
+                    if (call in generalStrings || call in textSetters || call in toastCalls || call in readers) {
                         sites[call] = RuntimeReaderCall(owner, method.name, method.desc, method.instructions.indexOf(call), "", "")
                     }
                 }
                 if (method.instructions.size() == 0 || selected.isEmpty()) return@methodLoop
-                val needsAnalysis = identity in relevantMethods || dynamicArguments[identity]?.isNotEmpty() == true || containerArguments[identity]?.isNotEmpty() == true || method.instructions.any { instruction ->
-                    when (instruction) {
-                        is org.objectweb.asm.tree.LdcInsnNode -> instruction.cst in namesById
-                        is FieldInsnNode -> (instruction.owner.endsWith("/R\$string") && instruction.name in selected) ||
-                            ("${instruction.owner}#${instruction.name}:${instruction.desc}" in dynamicFields ||
-                                "${instruction.owner}#${instruction.name}:${instruction.desc}" in containerFields)
-                        is MethodInsnNode -> instruction.name == "getIdentifier" ||
-                            "${instruction.name}${instruction.desc}" in dynamicSignatures
-                        else -> false
+                val needsAnalysis = identity in relevantMethods || readCache.read(dynamicArguments, identity)?.isNotEmpty() == true || readCache.read(containerArguments, identity)?.isNotEmpty() == true ||
+                    facts.directResource || facts.identifierCall || facts.fields.any { instruction ->
+                        "${instruction.owner}#${instruction.name}:${instruction.desc}" in dynamicFields ||
+                            "${instruction.owner}#${instruction.name}:${instruction.desc}" in containerFields
+                    } || facts.calls.any { instruction ->
+                        "${instruction.name}${instruction.desc}" in dynamicSignatures
                     }
-                }
                 if (!needsAnalysis) return@methodLoop
                 relevantMethods += identity
+                if (readCache.unchanged(method)) return@methodLoop
+                readCache.begin(method)
                 val pendingFormats = linkedMapOf<MethodInsnNode, MutableSet<String>>()
                 val interpreter = object : SourceInterpreter(Opcodes.ASM9) {
                     override fun newParameterValue(isInstanceMethod: Boolean, local: Int, type: org.objectweb.asm.Type): SourceValue {
-                        val selected = dynamicArguments[identity]?.get(local).orEmpty()
-                        val roots = containerArguments[identity]?.get(local) ?: origins.empty
+                        val selected = readCache.read(dynamicArguments, identity)?.get(local).orEmpty()
+                        val roots = readCache.read(containerArguments, identity)?.get(local) ?: origins.empty
                         if (selected.isEmpty() && roots.isEmpty()) return super.newParameterValue(isInstanceMethod, local, type)
                         val marker = parameterMarkers.getOrPut("$identity:$local") { org.objectweb.asm.tree.LabelNode() }
                         dynamicNames[marker] = selected
@@ -357,15 +422,15 @@ object RuntimeBytecodeAdapter {
                                 insn.opcode == Opcodes.CHECKCAST -> {
                                     dynamicNames[insn] = lookup
                                     containerAliases[insn] = containers(value)
-                                    parameterDependencies[insn] = value.insns.flatMapTo(linkedSetOf()) { parameterDependencies[it].orEmpty() }
+                                    parameterDependencies[insn] = value.insns.flatMapTo(linkedSetOf()) { readCache.read(parameterDependencies, it).orEmpty() }
                                     markFields(listOf(value))
                                 }
                                 insn.opcode == Opcodes.PUTSTATIC && insn is FieldInsnNode -> {
                                     val field = "${insn.owner}#${insn.name}:${insn.desc}"
                                     if (field !in programFields) deny(lookup, "EXTERNAL_RESOURCE_ID_FIELD")
-                                    if (lookup.isNotEmpty()) dynamicFields[field] = dynamicFields[field].orEmpty() + lookup
+                                    if (lookup.isNotEmpty()) dynamicFields[field] = readCache.read(dynamicFields, field).orEmpty() + lookup
                                     val roots = containers(value)
-                                    if (roots.isNotEmpty()) containerFields[field] = origins.union(containerFields[field], roots)
+                                    if (roots.isNotEmpty()) containerFields[field] = origins.union(readCache.read(containerFields, field), roots)
                                     markFields(listOf(value))
                                 }
                                 else -> deny(lookup, "RESOURCE_ID_ESCAPES_CLOSED_GETSTRING")
@@ -380,13 +445,13 @@ object RuntimeBytecodeAdapter {
                             if (insn.opcode in setOf(Opcodes.IALOAD, Opcodes.AALOAD)) {
                                 deny(names(listOf(second)), "RESOURCE_ID_USED_AS_CONTAINER_INDEX")
                                 dynamicNames[insn] = names(listOf(first))
-                                parameterDependencies[insn] = first.insns.flatMapTo(linkedSetOf()) { parameterDependencies[it].orEmpty() }
+                                parameterDependencies[insn] = first.insns.flatMapTo(linkedSetOf()) { readCache.read(parameterDependencies, it).orEmpty() }
                             } else if (insn.opcode == Opcodes.PUTFIELD && insn is FieldInsnNode) {
                                 val field = "${insn.owner}#${insn.name}:${insn.desc}"
                                 if (field !in programFields) deny(lookup, "EXTERNAL_RESOURCE_ID_FIELD")
-                                    if (lookup.isNotEmpty()) dynamicFields[field] = dynamicFields[field].orEmpty() + lookup
+                                    if (lookup.isNotEmpty()) dynamicFields[field] = readCache.read(dynamicFields, field).orEmpty() + lookup
                                 val roots = containers(second)
-                                if (roots.isNotEmpty()) containerFields[field] = origins.union(containerFields[field], roots)
+                                if (roots.isNotEmpty()) containerFields[field] = origins.union(readCache.read(containerFields, field), roots)
                                 markFields(listOf(second))
                             } else deny(lookup, "RESOURCE_ID_ESCAPES_CLOSED_GETSTRING")
                         }
@@ -405,12 +470,12 @@ object RuntimeBytecodeAdapter {
                         currentInstruction = insn
                         markFields(listOf(value))
                         val roots = containers(value)
-                        if (roots.isNotEmpty()) containerReturns[identity] = origins.union(containerReturns[identity], roots)
-                        val parameters = value.insns.flatMapTo(linkedSetOf()) { parameterDependencies[it].orEmpty() }
-                        if (parameters.isNotEmpty()) returnParameters[identity] = returnParameters[identity].orEmpty() + parameters
-                        val independent = names(value.insns.filter { parameterDependencies[it].isNullOrEmpty() }.map { SourceValue(value.size, it) })
+                        if (roots.isNotEmpty()) containerReturns[identity] = origins.union(readCache.read(containerReturns, identity), roots)
+                        val parameters = value.insns.flatMapTo(linkedSetOf()) { readCache.read(parameterDependencies, it).orEmpty() }
+                        if (parameters.isNotEmpty()) returnParameters[identity] = readCache.read(returnParameters, identity).orEmpty() + parameters
+                        val independent = names(value.insns.filter { readCache.read(parameterDependencies, it).isNullOrEmpty() }.map { SourceValue(value.size, it) })
                         if (independent.isNotEmpty()) {
-                            dynamicReturns[identity] = dynamicReturns[identity].orEmpty() + independent
+                            dynamicReturns[identity] = readCache.read(dynamicReturns, identity).orEmpty() + independent
                         }
                         super.returnOperation(insn, value, expected)
                     }
@@ -419,7 +484,7 @@ object RuntimeBytecodeAdapter {
                         val invocation = insn as? MethodInsnNode
                         if (invocation != null && modelContainer(invocation, values)) return super.naryOperation(insn, values)
                         invocation?.let { call ->
-                            val targetSlots = targets(call).flatMapTo(linkedSetOf()) { returnParameters[it].orEmpty() }
+                            val targetSlots = targets(call).flatMapTo(linkedSetOf()) { readCache.read(returnParameters, it).orEmpty() }
                             var slot = 0
                             val returned = values.filter { value ->
                                 val included = slot in targetSlots
@@ -429,7 +494,7 @@ object RuntimeBytecodeAdapter {
                             if (returned.isNotEmpty()) {
                                 dynamicNames[call] = names(returned)
                                 containerAliases[call] = origins.union(returned.map(::containers))
-                                parameterDependencies[call] = returned.flatMapTo(linkedSetOf()) { value -> value.insns.flatMap { parameterDependencies[it].orEmpty() } }
+                                parameterDependencies[call] = returned.flatMapTo(linkedSetOf()) { value -> value.insns.flatMap { readCache.read(parameterDependencies, it).orEmpty() } }
                             }
                         }
                         if (invocation?.name == "getIdentifier" && invocation.desc == "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I" &&
@@ -443,23 +508,23 @@ object RuntimeBytecodeAdapter {
                                 name != null -> selected.filterTo(linkedSetOf()) { it == name.substringAfterLast('/').substringAfterLast(':') }
                                 else -> selected
                             }
-                            dynamicNames[insn] = dynamicNames[insn].orEmpty() + selected
+                            dynamicNames[insn] = readCache.read(dynamicNames, insn).orEmpty() + selected
                         }
                         val referenced = names(values)
-                        if (referenced.isNotEmpty() || values.any { containers(it).isNotEmpty() }) {
+                        if (referenced.isNotEmpty() || values.any(::hasContainers)) {
                             val call = insn as? MethodInsnNode
                             val idValue = values.getOrNull(1)
                             val idSources = idValue?.let(::fields).orEmpty()
                             val idNames = idValue?.let { names(listOf(it)) }.orEmpty()
-                            val platform = call?.let { textSetters[it] ?: base(it.owner) }
-                            if (call != null && (call in generalStrings || call in textSetters) && platform != null &&
-                                idNames.isNotEmpty() && idSources.all { it.owner == rOwner } &&
+                            val platform = call?.let { textSetters[it] ?: toastCalls[it] ?: base(it.owner) }
+                            if (call != null && (call in generalStrings || call in textSetters || call in toastCalls) && platform != null &&
+                                idNames.isNotEmpty() && idSources.all { "${it.owner}#${it.name}" in provenResourceFields } &&
                                 values.filterIndexed { index, _ -> index != 1 }.all { names(listOf(it)).isEmpty() }) {
                                 usedFields += idSources
                                 idNames.forEach { name ->
                                     candidates.getOrPut(call) { linkedSetOf<String>() to platform }.first.add(name)
                                     stringReaders.getOrPut(name) { linkedSetOf() }.add(location(call) +
-                                        mapOf("consumer" to "${call.owner}#${call.name}${call.desc}", "adapter" to if (call in textSetters) "TEXT_VIEW_RESOURCE_SETTER" else "PLATFORM_GETTER"))
+                                        mapOf("consumer" to "${call.owner}#${call.name}${call.desc}", "adapter" to if (call in textSetters) "TEXT_VIEW_RESOURCE_SETTER" else if (call in toastCalls) "TOAST_RESOURCE_CALL" else "PLATFORM_GETTER"))
                                 }
                             } else {
                                 val destinations = call?.let(::targets).orEmpty()
@@ -468,7 +533,7 @@ object RuntimeBytecodeAdapter {
                                     "androidx/core/content/res/ResourcesCompat", "androidx/appcompat/content/res/AppCompatResources",
                                     "com/bumptech/glide/load/resource/drawable/DrawableDecoderCompat") && call.name == "getDrawable" &&
                                     call.desc.endsWith(")Landroid/graphics/drawable/Drawable;")
-                                val idOnly = values.filter { names(listOf(it)).isNotEmpty() }.all { containers(it).isEmpty() } && literalNames(values).isEmpty() && call != null && (typedDrawableReader ||
+                                val idOnly = values.filter { names(listOf(it)).isNotEmpty() }.none(::hasContainers) && literalNames(values).isEmpty() && call != null && (typedDrawableReader ||
                                     (platform == "android/content/Context" && call.name in setOf("getDrawable", "getColor", "getColorStateList")) ||
                                     (platform == "android/content/res/Resources" && call.name in setOf("getXml", "getDrawable", "getDrawableForDensity", "getColor", "getColorStateList",
                                         "getBoolean", "getInteger", "getDimension", "getDimensionPixelSize", "getDimensionPixelOffset", "getResourceName", "getResourceEntryName",
@@ -524,9 +589,10 @@ object RuntimeBytecodeAdapter {
                         deny(referenced, "NON_PLATFORM_OR_UNPROVEN_GETSTRING_READER:${call.owner}#${call.name}${call.desc}")
                     }
                 }
-                method.instructions.filterIsInstance<FieldInsnNode>().filter {
+                facts.fields.filter {
                     it.owner.endsWith("/R\$string") && it.name in selected
                 }.filterNot { it in usedFields }.forEach { currentInstruction = it; deny(setOf(it.name), "UNADAPTED_RESOURCE_ID_REFERENCE") }
+                readCache.finish(method)
             }
         }
         readersScanned = true
@@ -581,6 +647,10 @@ object RuntimeBytecodeAdapter {
                 val site = sites.getValue(call)
                 calls += RuntimeReaderCall(site.owner, site.method, site.descriptor, site.instruction, platform, kind)
             }
+            toastCalls.forEach { (call, platform) ->
+                val site = sites.getValue(call)
+                calls += RuntimeReaderCall(site.owner, site.method, site.descriptor, site.instruction, platform, "makeToast")
+            }
             textSetters.forEach { (call, platform) ->
                 val site = sites.getValue(call)
                 calls += RuntimeReaderCall(site.owner, site.method, site.descriptor, site.instruction, platform, "setText")
@@ -610,10 +680,11 @@ object RuntimeBytecodeAdapter {
                 val method = node.methods.single { it.name == site.method && it.desc == site.descriptor }
                 val call = method.instructions[site.instruction] as MethodInsnNode
                 rewritten[call] = listOf(call.opcode, call.owner, call.name, call.desc, call.itf)
+                val wasStatic = call.opcode == Opcodes.INVOKESTATIC
                 call.opcode = Opcodes.INVOKESTATIC
                 call.owner = helper
                 call.name = site.kind
-                call.desc = "(L${site.platform};" + call.desc.substring(1)
+                if (!wasStatic) call.desc = "(L${site.platform};" + call.desc.substring(1)
                 call.itf = false
             }
             val changed = ClassWriter(0).also(node::accept).toByteArray()
