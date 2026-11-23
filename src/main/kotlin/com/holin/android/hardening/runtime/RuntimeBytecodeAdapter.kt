@@ -11,7 +11,6 @@ import org.objectweb.asm.tree.MethodInsnNode
 import org.objectweb.asm.tree.MethodNode
 import org.objectweb.asm.tree.analysis.Analyzer
 import org.objectweb.asm.tree.analysis.SourceValue
-import org.objectweb.asm.tree.analysis.SourceInterpreter
 
 data class RuntimeAdaptation(
     val classes: Map<String, ByteArray>,
@@ -45,6 +44,7 @@ object RuntimeBytecodeAdapter {
         namespace: String,
         resourceXml: Map<String, String>,
         policy: RuntimeProtectionPolicy,
+        progress: (String) -> Unit = {},
     ): RuntimeBytecodeAnalysis {
         val selected = policy.selectedStrings
         val nodes = classes.mapValues { (_, bytes) -> ClassNode().also { ClassReader(bytes).accept(it, 0) } }
@@ -152,7 +152,7 @@ object RuntimeBytecodeAdapter {
         val programMethods = nodes.flatMap { (owner, node) -> node.methods.map { "$owner#${it.name}${it.desc}" to it } }.toMap()
         val readCache = RuntimeAnalysisReadCache(programMethods.values.asSequence()
             .filter { it.instructions.size() >= 512 && !methodFacts.getValue(it).directResource && !methodFacts.getValue(it).identifierCall }
-            .sortedByDescending { it.instructions.size() }.take(32).toSet())
+            .sortedByDescending { it.instructions.size().toLong() * maxOf(1, it.tryCatchBlocks.size) }.take(32).toSet())
         val implementations = programMethods.keys.groupBy { it.substringAfter('#') }
         val dispatchCache = mutableMapOf<String, List<String>>()
         fun subtype(owner: String, ancestor: String, seen: MutableSet<String> = hashSetOf()): Boolean {
@@ -332,8 +332,14 @@ object RuntimeBytecodeAdapter {
         }
         var previousSummarySize: Long
         var readersScanned = false
+        var analysisPass = 0
         do {
+        val passStarted = System.nanoTime()
+        var analyzedMethods = 0
+        var reusedMethods = 0
+        analysisPass++
         previousSummarySize = summarySize()
+        progress("Hardening runtime analysis pass $analysisPass started; summary entries: $previousSummarySize")
         unsafe.clear()
         issues.clear()
         candidates.clear()
@@ -397,10 +403,30 @@ object RuntimeBytecodeAdapter {
                     }
                 if (!needsAnalysis) return@methodLoop
                 relevantMethods += identity
-                if (readCache.unchanged(method)) return@methodLoop
+                if (readCache.unchanged(method)) {
+                    reusedMethods++
+                    return@methodLoop
+                }
+                analyzedMethods++
+                if (method.tryCatchBlocks.size >= 128) progress("Hardening runtime analysis: $identity (${method.instructions.size()} instructions, ${method.tryCatchBlocks.size} handlers)")
                 readCache.begin(method)
                 val pendingFormats = linkedMapOf<MethodInsnNode, MutableSet<String>>()
-                val interpreter = object : SourceInterpreter(Opcodes.ASM9) {
+                val preserveConstants = facts.calls.any(RuntimeNumericFormat::accepts)
+                val interpreter = object : RuntimeSourceInterpreter({ instruction ->
+                    preserveConstants || isContainerAllocation(instruction) ||
+                        (facts.identifierCall && instruction is org.objectweb.asm.tree.LdcInsnNode && instruction.cst is String) ||
+                        literalOrigins[instruction].isNullOrEmpty().not() ||
+                        readCache.read(dynamicNames, instruction).isNullOrEmpty().not() ||
+                        readCache.read(containerAliases, instruction)?.isNotEmpty() == true ||
+                        readCache.read(parameterDependencies, instruction).isNullOrEmpty().not() ||
+                        (instruction is FieldInsnNode && (
+                            readCache.read(dynamicFields, "${instruction.owner}#${instruction.name}:${instruction.desc}").isNullOrEmpty().not() ||
+                                readCache.read(containerFields, "${instruction.owner}#${instruction.name}:${instruction.desc}")?.isNotEmpty() == true)) ||
+                        (instruction is MethodInsnNode && targets(instruction).any { target ->
+                            readCache.read(dynamicReturns, target).isNullOrEmpty().not() ||
+                                readCache.read(containerReturns, target)?.isNotEmpty() == true
+                        })
+                }) {
                     override fun newParameterValue(isInstanceMethod: Boolean, local: Int, type: org.objectweb.asm.Type): SourceValue {
                         val selected = readCache.read(dynamicArguments, identity)?.get(local).orEmpty()
                         val roots = readCache.read(containerArguments, identity)?.get(local) ?: origins.empty
@@ -596,6 +622,7 @@ object RuntimeBytecodeAdapter {
             }
         }
         readersScanned = true
+        progress("Hardening runtime analysis pass $analysisPass completed in ${(System.nanoTime() - passStarted) / 1_000_000} ms; analyzed: $analyzedMethods, reused: $reusedMethods")
         } while (previousSummarySize != summarySize())
         // Third-party callers do not receive the adapter. Any dynamic lookup or selected ID reference blocks protection.
         hierarchy.filterKeys { it !in classes && !it.startsWith("android/") && !it.startsWith("java/") }.forEach { (owner, bytes) ->

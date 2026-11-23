@@ -73,7 +73,7 @@ abstract class ProtectHardeningRuntimeTask : DefaultTask() {
             it.originalDescriptor.removePrefix("L").removeSuffix(";")
         }
         val xml = inputs.xml
-        val analysis = RuntimeBytecodeAdapter.analyze(inputs.classes, inputs.hierarchy, owned, namespace.get(), xml, configuration)
+        val analysis = RuntimeBytecodeAdapter.analyze(inputs.classes, inputs.hierarchy, owned, namespace.get(), xml, configuration) { message -> logger.info(message) }
         val context = mapOf("variant" to variantName.get(), "inputFingerprint" to
             com.holin.android.hardening.runtime.RuntimeStringDiagnostics.fingerprint(configuration, namespace.get(), inputs.classes, inputs.hierarchy, xml),
             "productionSourceFilesModified" to false)

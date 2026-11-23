@@ -48,7 +48,10 @@ internal class RuntimeAnalysisReadCache(private val methods: Set<MethodNode>) {
             if (!valid) return
             val entries = reads.getOrPut(map) { hashMapOf() }
             if (entries.containsKey(key)) return
-            if (++count > 4096) {
+            // Dense obfuscated methods can read tens of thousands of summaries in one
+            // pass. A 4K limit invalidated their observation before reuse was possible.
+            // At most 32 selected methods retain at most 64K keys each.
+            if (++count > 65_536) {
                 invalidate()
                 return
             }
