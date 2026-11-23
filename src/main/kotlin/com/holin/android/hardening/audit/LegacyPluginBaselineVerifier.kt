@@ -3,10 +3,12 @@ package com.holin.android.hardening.audit
 import com.holin.android.hardening.LegacyPluginDeclaration
 import com.holin.android.hardening.state.Sha256
 import com.holin.android.hardening.state.StrictJson
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.security.MessageDigest
 
 object LegacyPluginBaselineVerifier {
     fun verifyRequired(
@@ -28,9 +30,17 @@ object LegacyPluginBaselineVerifier {
         declarations: List<LegacyPluginDeclaration> = emptyList(),
     ): LegacyCompatibilityResult {
         val root = repositoryRoot.toAbsolutePath().normalize()
-        val baseline = readBaseline(baselineFile, root)
+        val label = root.relativize(baselineFile.toAbsolutePath().normalize()).toString()
+        return verifyBaseline(readBaseline(baselineFile, root), root, label, observations, declarations)
+    }
 
-        val baselineLabel = root.relativize(baselineFile.toAbsolutePath().normalize()).toString()
+    private fun verifyBaseline(
+        baseline: Map<String, Any?>,
+        root: Path,
+        baselineLabel: String,
+        observations: List<LegacyPluginObservation>,
+        declarations: List<LegacyPluginDeclaration>,
+    ): LegacyCompatibilityResult {
         val sourceIssues = verifyFrozenSources(root, baseline, baselineLabel)
         val expectations = pluginExpectations(baseline)
         verifyPluginPaths(root, expectations)
@@ -82,6 +92,66 @@ object LegacyPluginBaselineVerifier {
         )
     }
 
+    internal data class Candidate(val json: String, val changes: List<String>)
+
+    /** Refresh only application-owned measurements. The proposed contract must still pass the full verifier. */
+    internal fun candidate(
+        baselineFile: Path,
+        repositoryRoot: Path,
+        observations: List<LegacyPluginObservation>,
+        declarations: List<LegacyPluginDeclaration>,
+    ): Candidate {
+        val root = repositoryRoot.toAbsolutePath().normalize()
+        val original = readBaselineText(baselineFile, root)
+        val baseline = parseBaseline(original)
+        val capture = baseline.map("capture")
+        val provenance = capture.map("sourceProvenance")
+        val sources = provenance.keys.associateWith { readSource(root, provenance, it) }
+        val changes = mutableListOf<String>()
+        fun update(fields: Map<String, Any?>, key: String, value: Any, path: String): Map<String, Any?> {
+            if (fields[key] != value) changes += "$path.$key: ${JsonOutput.toJson(fields[key])} -> ${JsonOutput.toJson(value)}"
+            return fields + (key to value)
+        }
+
+        val sourcePins = sources.mapValues { (name, content) ->
+            val metadata = provenance.map(name)
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            val path = "capture.sourceProvenance.$name"
+            val withHash = update(metadata, "sha256", Sha256.hex(bytes), path)
+            val blobAlgorithm = if (metadata.string("sourceRevision").removePrefix("git-blob:").length == 64) "SHA-256" else "SHA-1"
+            val digest = MessageDigest.getInstance(blobAlgorithm)
+            digest.update("blob ${bytes.size}\u0000".toByteArray(Charsets.US_ASCII))
+            val blobId = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+            update(withHash, "sourceRevision", "git-blob:$blobId", path)
+        }
+        val frozen = baseline.map("frozenRegions")
+        val regionPins = frozen.keys.associateWith { name ->
+            val definition = capture.map("regions").map(name)
+            val entry = frozen.map(name)
+            val fileKey = definition.string("file")
+            val hash = try {
+                regionHash(name, definition, entry, sources.getValue(fileKey))
+            } catch (failure: IllegalArgumentException) {
+                throw IllegalArgumentException("Cannot capture $name in ${provenance.map(fileKey).string("path")}: ${failure.message}", failure)
+            }
+            update(entry, "sha256", hash, "frozenRegions.$name")
+        }
+        val observed = observations.associateBy(LegacyPluginObservation::pluginId)
+        val plugins = baseline.objectList("plugins").map { entry ->
+            val id = entry.string("pluginId")
+            val actual = requireNotNull(observed[id]) { "legacy plugin $id is missing" }
+            require(actual.taskNames.isNotEmpty()) { "legacy plugin $id has no observable tasks matching its pinned classes" }
+            val names = actual.taskNames.sorted()
+            if (entry.stringList("taskNames").sorted() == names) entry else update(entry, "taskNames", names, "plugins[$id]")
+        }
+        val proposed = baseline + mapOf("capture" to capture + ("sourceProvenance" to sourcePins), "frozenRegions" to regionPins, "plugins" to plugins)
+        val label = root.relativize(baselineFile.toAbsolutePath().normalize()).toString()
+        val check = verifyBaseline(proposed, root, label, observations, declarations)
+        require(check.issues.isEmpty()) { check.issues.joinToString("\n") }
+        val json = if (changes.isEmpty()) original else JsonOutput.prettyPrint(JsonOutput.toJson(proposed)) + "\n"
+        return Candidate(json, changes.sorted())
+    }
+
     internal fun probeExpectations(
         baselineFile: Path,
         repositoryRoot: Path,
@@ -107,9 +177,12 @@ object LegacyPluginBaselineVerifier {
         }
     }
 
-    private fun readBaseline(baselineFile: Path, root: Path): Map<String, Any?> {
-        val baselinePath = requireRegularInput(baselineFile, root, "legacy plugin baseline")
-        val baselineText = readUtf8(baselinePath, "legacy plugin baseline")
+    private fun readBaseline(baselineFile: Path, root: Path) = parseBaseline(readBaselineText(baselineFile, root))
+
+    private fun readBaselineText(baselineFile: Path, root: Path): String =
+        readUtf8(requireRegularInput(baselineFile, root, "legacy plugin baseline"), "legacy plugin baseline")
+
+    private fun parseBaseline(baselineText: String): Map<String, Any?> {
         StrictJson.validateDocument(baselineText)
         val baseline = JsonSlurper().parseText(baselineText).asStringMap("legacy plugin baseline")
         require(baseline.keys == REQUIRED_BASELINE_KEYS) {
@@ -137,24 +210,11 @@ object LegacyPluginBaselineVerifier {
             "legacy plugin baseline frozen region set is empty or inconsistent"
         }
         val sourceCache = mutableMapOf<String, String>()
-        fun source(fileKey: String): String = sourceCache.getOrPut(fileKey) {
-            val metadata = provenance.map(fileKey)
-            require(metadata.keys == SOURCE_PROVENANCE_KEYS) {
-                "legacy plugin source provenance $fileKey fields are invalid"
-            }
-            metadata.sha256("sha256")
-            require(metadata.string("sourceRevision").startsWith("git-blob:")) {
-                "legacy plugin source provenance $fileKey revision is invalid"
-            }
-            val relative = metadata.string("path")
-            readUtf8(requireRegularInput(root.resolve(relative), root, "legacy plugin source $relative"), relative)
-        }
-
         val issues = mutableListOf<String>()
         regions.forEach { (name, rawDefinition) ->
             val definition = rawDefinition.asStringMap("legacy plugin region $name")
             val fileKey = definition.string("file")
-            val content = source(fileKey)
+            val content = sourceCache.getOrPut(fileKey) { readSource(root, provenance, fileKey) }
             val expected = frozen.map(name)
             require(expected.string("file") == fileKey) { "legacy plugin frozen region $name has inconsistent source" }
             val expectedHash = expected.sha256("sha256")
@@ -185,6 +245,17 @@ object LegacyPluginBaselineVerifier {
             }
         }
         return issues.distinct()
+    }
+
+    private fun readSource(root: Path, provenance: Map<String, Any?>, fileKey: String): String {
+        val metadata = provenance.map(fileKey)
+        require(metadata.keys == SOURCE_PROVENANCE_KEYS) { "legacy plugin source provenance $fileKey fields are invalid" }
+        metadata.sha256("sha256")
+        require(metadata.string("sourceRevision").startsWith("git-blob:")) {
+            "legacy plugin source provenance $fileKey revision is invalid"
+        }
+        val relative = metadata.string("path")
+        return readUtf8(requireRegularInput(root.resolve(relative), root, "legacy plugin source $relative"), relative)
     }
 
     private fun regionHash(name: String, definition: Map<String, Any?>, frozen: Map<String, Any?>, content: String): String {
@@ -346,6 +417,7 @@ object LegacyPluginBaselineVerifier {
         require(Files.isRegularFile(normalized, NOFOLLOW_LINKS) && !Files.isSymbolicLink(normalized)) {
             "$label is missing or is not a regular non-symlink file"
         }
+        require(normalized.toRealPath().startsWith(root.toRealPath())) { "$label escapes the repository boundary" }
         require(Files.size(normalized) in 1..MAX_INPUT_BYTES) { "$label has an invalid size" }
         return normalized
     }

@@ -20,6 +20,7 @@ import com.holin.android.hardening.tasks.BUNDLETOOL_WORKER_RUNTIME_COORDINATES
 import com.holin.android.hardening.tasks.BundletoolBuildApksWorkAction
 import com.holin.android.hardening.tasks.AuditHardeningTask
 import com.holin.android.hardening.tasks.BenchmarkHardeningTask
+import com.holin.android.hardening.tasks.GenerateLegacyBaselineCandidateTask
 import com.holin.android.hardening.tasks.HardeningEntryTask
 import com.holin.android.hardening.tasks.CaptureHardeningBaselineTask
 import com.holin.android.hardening.tasks.CompareHardeningSimilarityTask
@@ -47,6 +48,14 @@ import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.GradleBuild
 import org.gradle.api.tasks.TaskProvider
+
+private fun observeLegacyPlugins(project: Project, extension: AndroidHardeningExtension): List<String> {
+    val baseline = requireNotNull(extension.legacyPlugins.baselineFile.orNull) { "legacy plugin baseline is required to probe the applied plugins" }
+    val expectations = LegacyPluginBaselineVerifier.probeExpectations(
+        baseline.asFile.toPath(), project.rootProject.projectDir.toPath(), extension.legacyPlugins.resolve(project.rootProject),
+    )
+    return LegacyPluginProbe.observe(project, expectations).map(LegacyPluginObservationCodec::encode)
+}
 
 internal data class HardeningBundlePipelineRequest(
     val project: Project,
@@ -249,6 +258,18 @@ internal class HardeningPluginRegistration {
             usesService(saltService)
             configureInternalGuard(extension, bundleCommand)
             doFirst { extension.validateFor(project, variant) }
+        }
+        project.tasks.register("generateHardeningLegacyBaselineCandidate$suffix", GenerateLegacyBaselineCandidateTask::class.java) {
+            group = HARDENING_GROUP
+            description = "Writes a reviewable legacy baseline candidate for $variant using the applied plugins."
+            repositoryRoot.set(project.rootProject.layout.projectDirectory)
+            buildDirectory.set(project.layout.buildDirectory)
+            baselineFile.set(extension.legacyPlugins.baselineFile)
+            declarations.set(declaredLegacyPlugins.map { entries -> entries.map(LegacyPluginDeclarationCodec::encode) })
+            observations.set(project.providers.provider { observeLegacyPlugins(project, extension) })
+            val reports = project.layout.buildDirectory.dir("reports/hardening/$variant/legacy-baseline")
+            candidateFile.set(reports.map { it.file("candidate.json") })
+            changeReport.set(reports.map { it.file("changes.txt") })
         }
         val audit = lifecycleTask(project, "auditHardening$suffix", AuditHardeningTask::class.java, extension, prepare, bundleCommand)
         audit.configure {
@@ -699,16 +720,7 @@ internal class AgpHardeningAdapter {
             )
         }
         project.gradle.projectsEvaluated {
-            val declarations = extension.legacyPlugins.resolve(project.rootProject)
-            val baselineFile = extension.legacyPlugins.baselineFile.orNull?.asFile?.toPath()
-                ?: throw IllegalArgumentException("legacy plugin baseline is required for a full hardening audit")
-            val probeExpectations = LegacyPluginBaselineVerifier.probeExpectations(
-                baselineFile,
-                project.rootProject.projectDir.toPath(),
-                declarations,
-            )
-            val observations = LegacyPluginProbe.observe(project, probeExpectations)
-                .map(LegacyPluginObservationCodec::encode)
+            val observations = observeLegacyPlugins(project, extension)
             tasks.audit.configure { legacyPluginObservations.set(observations) }
         }
         val unsigned = project.tasks.register(
