@@ -1,3 +1,22 @@
+# Android Hardening Gradle Plugin 1.5.8
+
+- Show the pinned baseline and both task lists on legacy task-name drift. Show the source path and both SHA-256 values on frozen-region drift, or the reason extraction failed.
+- Add `generateHardeningLegacyBaselineCandidate<Variant>` to write a schema-v3 candidate and a field-level change report for an application migration. Release audits continue to use the application’s pinned file. See the [migration guide](docs/PLUGIN_GUIDE_1_5_8_ZH.md).
+
+# Android Hardening Gradle Plugin 1.5.7
+
+- Resolve and register the pinned WebP reader and writer through the plugin class loader, independently of ImageIO initialization order and the calling thread context loader.
+- Check the active ImageIO registry and exact provider class identity on every lookup; repeated calls recover removed providers without rescanning the classpath or duplicating a provider.
+- Share codec selection across pixel-exact processing, perceptual processing, dimension resizing and semantic verification. Preserve codec environment failures through resource and asset planning instead of reporting them as unsupported images.
+- Keep webp-imageio as a runtime-only dependency. Update the local portable package, launcher, CI paths and consumer example to 1.5.7. See [upgrade and verification scope](docs/PLUGIN_GUIDE_1_5_7_ZH.md).
+
+# Android Hardening Gradle Plugin 1.5.6
+
+- Project resource-irrelevant ASM instruction origins to one unknown origin per interpreter, preserving value width, resource and container provenance, dynamic resource-name uncertainty and numeric-format proofs. This bounds unrelated source-set growth across dense exception edges without skipping dependency methods by package or size.
+- Rank the existing 32 resource-free cache candidates by instruction count and exception-handler density, and raise each observation limit from 4,096 to 65,536 reads. Preserve invalidation when summaries change, resource-bearing observations occur or the capacity is exceeded.
+- Check thread interruption during bytecode projection and emit per-pass duration, analyzed/reused method counts and dense-method progress with `--info`.
+- Promote the verified local analysis fix to plugin version 1.5.6; update portable package names, CI artifact references and the neutral consumer example. See the [1.5.6 integration guide](docs/PLUGIN_GUIDE_1_5_6_ZH.md). Candidate application-build timings remain bound to their original artifacts and are not a controlled speedup benchmark.
+
 # Android Hardening Gradle Plugin 1.5.5
 
 - Generate exact generic ViewBinding reflection rules during existing code mapping, preserving concrete bindings, static `inflate` and the required generic hierarchy while allowing class renaming. Unproven raw/Object bindings fail before R8.

@@ -90,7 +90,7 @@ fun normalizedConcreteDependencyClosure(
 }
 
 group = "com.holin.android.hardening"
-version = "1.5.5"
+version = "1.5.8"
 
 base {
     archivesName.set("hardening-gradle-plugin")

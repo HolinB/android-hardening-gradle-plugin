@@ -1,8 +1,8 @@
-# Android Hardening Gradle Plugin 1.5.5
+# Android Hardening Gradle Plugin 1.5.8
 
-1.5.5 包含泛型 ViewBinding 反射契约、资源收缩配置分类、实际依赖 consumer 规则和最终签名产物认证；支持显式启用的 Toast 资源调用及图片代码读取保护，并加入运行时分析器的集合查询和有界读取缓存优化。接入、兼容范围、交付报告与故障处理见 [1.5.5 升级说明](docs/PLUGIN_GUIDE_1_5_5_ZH.md)。固定输入分析器的性能收益不能外推为稳定的整包提速，详见 [真实项目复核](docs/HARDENING_REAL_PROJECT_VALIDATION_2026_11_09_ZH.md)。本版本提供源码和本地 portable Maven 包；远程发布、设备及完整业务验收分别记录。下文的历史发布包说明仍按其标注版本使用。
+1.5.8 在 legacy 审计失败时显示冻结区域的源文件、期望与实际摘要，以及基线记录和 Gradle 实测的任务名。迁移 flavor 后，可显式生成候选基线和逐字段差异，审阅后再更新应用基线。此版本包含 1.5.7 的 WebP 编解码修复。
 
-1.5.5 本地交付包为 `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip`，外层校验文件为 `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip.sha256`。校验后解压并核对内部 `SHA256SUMS`，消费方使用插件版本 `1.5.5` 及解压后的 `repository`。
+1.5.8 本地交付包为 `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip`，外层校验文件为 `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256`。校验后解压并核对内部 `SHA256SUMS`，消费方使用插件版本 `1.5.8` 及解压后的 `repository`。
 
 选定的加固构建默认支持垃圾代码生成：100 个普通类、8 个禁用且不导出的 Activity、
 每类 10 个生成方法、对应布局及各 40 个 drawable/string。使用 `androidHardening.junkCode`
@@ -11,12 +11,12 @@
 配置、启动开销、复现行为和最终调用链核验见
 [垃圾代码生成说明](docs/junk-code-generation.md)。
 
-[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.5 升级说明](docs/PLUGIN_GUIDE_1_5_5_ZH.md) | [1.5.4 升级说明](docs/PLUGIN_GUIDE_1_5_4_ZH.md) | [受控转换与适用性](docs/controlled-transformations.md)
+[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.8 升级说明](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [1.5.5 升级说明](docs/PLUGIN_GUIDE_1_5_5_ZH.md) | [受控转换与适用性](docs/controlled-transformations.md)
 
 1.5.4 在既有运行时分析和自动清理能力上加入垃圾代码生成及启动调用。继承 1.5.3 对运行时分析器的来源集合及诊断分配优化，精确支持可证明安全的整数格式化，并在每次 Hardening 调用的全部消费者结束后自动清理一次性工作文件。保留 1.5.2 的字符串分级保护、独立预检、资源 ID 容器传播及既有 DSL、任务和报告兼容性。本次交付使用独立的本地 Maven 包，
 不覆盖 1.4.2。构建后校验 `build/distributions/hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256`，
 解压并校验内部 `SHA256SUMS`，消费方以插件版本 `1.5.4` 和 `-PhardeningPluginRepo=<解压目录>/repository` 接入。
-下文的已发布 1.4.2 下载地址及启动器固定校验值继续对应已发布版本；本地验证版使用消费项目的 `./gradlew`。
+下文的已发布 1.4.2 下载地址继续对应已发布版本；本地验证版使用消费项目的 `./gradlew`。
 适用范围、排除原因和内容保护报告见 [运行时资源保护](docs/runtime-content-protection.md)。
 
 `com.holin.android.hardening` 是一个面向 Android Application Variant 的本地二进制 Gradle 插件。它在显式授权的
@@ -85,7 +85,7 @@ gh release upload v1.4.2 \
 
 启动器要求 `--project-dir`、`--` 分隔符和至少一个转发给消费项目 Wrapper 的参数。它校验 JDK/Wrapper/SDK，下载并按固定
 Release SHA-256 和内部 `SHA256SUMS` 验证 ZIP，原子写入版本缓存，再注入
-`-PhardeningPluginRepo=<cache>/1.4.2/repository`。下载不可用时，在插件源码目录运行还可回退到本地
+`-PhardeningPluginRepo=<cache>/1.5.8/repository`。下载不可用时，在插件源码目录运行还可回退到本地
 `packagePortableHardeningPlugin`。
 
 POSIX:

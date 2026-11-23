@@ -1,8 +1,8 @@
-# Android Hardening Gradle Plugin 1.5.5
+# Android Hardening Gradle Plugin 1.5.8
 
-1.5.5 includes precise generic ViewBinding contracts, resource shrinker compatibility, resolved consumer naming contracts, final signed-artifact authentication, opt-in Toast/image reader support, and runtime analyzer collection-query and bounded read-cache optimizations. See the [1.5.5 integration guide](docs/PLUGIN_GUIDE_1_5_5_ZH.md) and [real-project validation](docs/HARDENING_REAL_PROJECT_VALIDATION_2026_11_09_ZH.md). Fixed-input analyzer gains do not establish a consistent improvement in complete application builds. This version provides source and a local portable Maven package; remote publication, device checks and business acceptance are recorded separately. Historical release instructions below retain their stated artifact versions.
+Version 1.5.8 reports the source file and both hashes for frozen-region drift, and both task lists for legacy plugin drift. After a flavor migration, generate a candidate and review its field changes before updating the application baseline. This version includes the WebP codec fix from 1.5.7.
 
-The 1.5.5 local package is `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip`, with its outer checksum in `build/distributions/hardening-gradle-plugin-1.5.5-portable-maven.zip.sha256`. Verify the checksum, extract the package, check its internal `SHA256SUMS`, then use plugin version `1.5.5` and the extracted `repository`.
+The 1.5.8 local package is `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip`, with its outer checksum in `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256`. Verify the checksum, extract the package, check its internal `SHA256SUMS`, then use plugin version `1.5.8` and the extracted `repository`.
 
 Selected hardening builds now generate isolated junk payload by default: 100 ordinary classes,
 eight disabled, non-exported Activities, ten generated methods per class, layouts and 40 each
@@ -12,7 +12,7 @@ classloader, normally once per app process. Exact R8 keep rules remain in place;
 the defaults add one runtime dispatcher class. Startup cost grows with the configured counts.
 Ordinary builds remain outside this wiring. See [generation and artifact verification](docs/junk-code-generation.md).
 
-[Chinese](README.md) | [Changelog](CHANGELOG.md) | [1.5.4 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_4_ZH.md) | [Controlled transformations](docs/controlled-transformations.md)
+[Chinese](README.md) | [Changelog](CHANGELOG.md) | [1.5.8 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [1.5.5 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_5_ZH.md) | [Controlled transformations](docs/controlled-transformations.md)
 
 Version 1.5.4 adds generated junk code and application startup calls. It includes the 1.5.3 runtime analyzer allocation optimizations, safe integer formatting, and
 automatic removal of invocation scratch files after all consumers finish. It preserves the string groups, preflight checks,
@@ -20,7 +20,7 @@ container propagation, DSL, tasks, and report compatibility from 1.5.2, and is d
 replacing 1.4.2. Verify
 `build/distributions/hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256`, extract it, verify `SHA256SUMS`, then use
 plugin version `1.5.4` with `-PhardeningPluginRepo=<extracted directory>/repository` and the consumer's `./gradlew`.
-The published 1.4.2 download instructions and launcher checksum below still refer to the published release.
+The published 1.4.2 download instructions below still refer to that historical release.
 See [runtime resource protection](docs/runtime-content-protection.md) for eligibility and reporting.
 
 `com.holin.android.hardening` is a local binary Gradle plugin for Android application variants. Within explicitly
@@ -96,7 +96,7 @@ gh release upload v1.4.2 \
 The launcher requires `--project-dir`, a `--` separator, and at least one argument for the consumer Wrapper. It validates
 JDK/Wrapper/SDK prerequisites, downloads and checks the ZIP against the pinned Release SHA-256 and internal
 `SHA256SUMS`, atomically installs a versioned cache, and injects
-`-PhardeningPluginRepo=<cache>/1.4.2/repository`. When download is unavailable and it runs from this source repository,
+`-PhardeningPluginRepo=<cache>/1.5.8/repository`. When download is unavailable and it runs from this source repository,
 it can fall back to the local `packagePortableHardeningPlugin` task.
 
 POSIX:
