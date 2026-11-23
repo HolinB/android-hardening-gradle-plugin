@@ -30,7 +30,8 @@ object LegacyPluginBaselineVerifier {
         val root = repositoryRoot.toAbsolutePath().normalize()
         val baseline = readBaseline(baselineFile, root)
 
-        val sourceIssues = verifyFrozenSources(root, baseline)
+        val baselineLabel = root.relativize(baselineFile.toAbsolutePath().normalize()).toString()
+        val sourceIssues = verifyFrozenSources(root, baseline, baselineLabel)
         val expectations = pluginExpectations(baseline)
         verifyPluginPaths(root, expectations)
         val sorted = observations.sortedBy(LegacyPluginObservation::pluginId)
@@ -56,7 +57,8 @@ object LegacyPluginBaselineVerifier {
                     add("legacy plugin ${expected.pluginId} extension class differs from ${expected.extensionClass}")
                 }
                 if (actual.taskNames != expected.taskNames) {
-                    add("legacy plugin ${expected.pluginId} task names differ from its pinned baseline")
+                    add("legacy plugin ${expected.pluginId} task names differ from its pinned baseline $baselineLabel: " +
+                        "expected=${expected.taskNames}, actual=${actual.taskNames}")
                 }
                 if (actual.taskClasses != expected.taskClasses) {
                     add("legacy plugin ${expected.pluginId} task classes differ from its pinned baseline")
@@ -119,7 +121,7 @@ object LegacyPluginBaselineVerifier {
         return baseline
     }
 
-    private fun verifyFrozenSources(root: Path, baseline: Map<String, Any?>): List<String> {
+    private fun verifyFrozenSources(root: Path, baseline: Map<String, Any?>, baselineLabel: String): List<String> {
         val capture = baseline.map("capture")
         require(capture.keys == CAPTURE_KEYS) { "legacy plugin capture metadata fields differ from the frozen schema" }
         require(capture.string("hashAlgorithm") == "SHA-256") { "legacy plugin baseline hashAlgorithm must be SHA-256" }
@@ -155,32 +157,14 @@ object LegacyPluginBaselineVerifier {
             val content = source(fileKey)
             val expected = frozen.map(name)
             require(expected.string("file") == fileKey) { "legacy plugin frozen region $name has inconsistent source" }
-            val actualBytes = runCatching {
-                when (definition.string("algorithm")) {
-                    "ordered-exact-lines" -> {
-                        val lines = definition.stringList("lines")
-                        require(lines.isNotEmpty()) { "legacy plugin region $name has no exact lines" }
-                        val positions = lines.map { line -> allPositions(content, line) }
-                        if (positions.any { it.size != 1 }) {
-                            issues += "frozen region mismatch: $name"
-                        } else if (positions.map { it.single() } != positions.map { it.single() }.sorted()) {
-                            issues += "frozen region mismatch: $name"
-                        }
-                        require(expected.number("lineCount").toInt() == lines.size) {
-                            "legacy plugin frozen region $name line count is invalid"
-                        }
-                        lines.joinToString(separator = "").toByteArray(Charsets.UTF_8)
-                    }
-                    "balanced-brace-block" -> balancedBraceBlock(content, definition.string("startMarker"), name)
-                        .toByteArray(Charsets.UTF_8)
-                    else -> throw IllegalArgumentException("legacy plugin region $name uses an unsupported algorithm")
-                }
-            }.getOrElse {
-                issues += "frozen region mismatch: $name"
-                byteArrayOf()
-            }
             val expectedHash = expected.sha256("sha256")
-            if (Sha256.hex(actualBytes) != expectedHash) issues += "frozen region mismatch: $name"
+            val location = provenance.map(fileKey).string("path")
+            val measured = runCatching { regionHash(name, definition, expected, content) }
+            if (measured.getOrNull() != expectedHash) {
+                val actual = measured.getOrElse { "unavailable (${it.message})" }
+                issues += "frozen region mismatch: $name in $location (baseline $baselineLabel): " +
+                    "expected SHA-256=$expectedHash, actual SHA-256=$actual"
+            }
         }
 
         val versionSources = baseline.map("versionSources")
@@ -201,6 +185,26 @@ object LegacyPluginBaselineVerifier {
             }
         }
         return issues.distinct()
+    }
+
+    private fun regionHash(name: String, definition: Map<String, Any?>, frozen: Map<String, Any?>, content: String): String {
+        val text = when (definition.string("algorithm")) {
+            "ordered-exact-lines" -> {
+                val lines = definition.stringList("lines")
+                require(lines.isNotEmpty() && frozen.number("lineCount").toInt() == lines.size) {
+                    "legacy plugin frozen region $name line count is invalid"
+                }
+                val positions = lines.map { line ->
+                    allPositions(content, line).singleOrNull()
+                        ?: throw IllegalArgumentException("an exact line is missing or ambiguous")
+                }
+                require(positions == positions.sorted()) { "exact lines are out of order" }
+                lines.joinToString("")
+            }
+            "balanced-brace-block" -> balancedBraceBlock(content, definition.string("startMarker"), name)
+            else -> throw IllegalArgumentException("legacy plugin region $name uses an unsupported algorithm")
+        }
+        return Sha256.hex(text.toByteArray(Charsets.UTF_8))
     }
 
     private fun hasSingleActiveVersionDeclaration(content: String, literal: String): Boolean {
