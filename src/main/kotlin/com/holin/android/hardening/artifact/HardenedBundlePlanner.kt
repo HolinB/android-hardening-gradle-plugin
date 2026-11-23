@@ -16,6 +16,7 @@ import com.holin.android.hardening.inventory.OwnedDexInventoryBuilder
 import com.holin.android.hardening.naming.PseudowordRegistry
 import com.holin.android.hardening.naming.RegistrySnapshot
 import com.holin.android.hardening.resources.BitmapMode
+import com.holin.android.hardening.resources.getOrNullUnlessCodecUnavailable
 import com.holin.android.hardening.resources.PixelPreservingImageTransformer
 import com.holin.android.hardening.resources.ImageTransformStatus
 import com.holin.android.hardening.resources.ImageIneligibilityReason
@@ -849,7 +850,8 @@ class HardenedBundlePlanner(
         }
         if (reason != null) return ImageDiversification(ImageTransformStatus.EXCLUDED, reason, null, null, null, null, null, null, null)
         val bytes = requireNotNull(resource.bytes)
-        val transformed = runCatching { PixelPreservingImageTransformer.transformWithVerification(bytes, path, salt) }.getOrNull()
+        val transformed = runCatching { PixelPreservingImageTransformer.transformWithVerification(bytes, path, salt) }
+            .getOrNullUnlessCodecUnavailable()
             ?: return ImageDiversification(ImageTransformStatus.INELIGIBLE, ImageIneligibilityReason.UNSUPPORTED_FORMAT, null, null, null, null, null, null, null)
         val verified = transformed.second
         return ImageDiversification(ImageTransformStatus.TRANSFORMED, ImageIneligibilityReason.TRANSFORMED,

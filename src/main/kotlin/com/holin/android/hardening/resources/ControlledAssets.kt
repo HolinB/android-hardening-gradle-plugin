@@ -99,7 +99,7 @@ object ControlledAssets {
                         verify(path, path, bytes, candidate, salt)
                     }
                 }
-                after = result.getOrNull()
+                after = result.getOrNullUnlessCodecUnavailable()
                 if (result.isFailure) {
                     detail = result.exceptionOrNull()?.message?.take(240)
                     reason = "EQUIVALENCE_NOT_PROVEN"

@@ -37,8 +37,9 @@ class ImageDimensionResizer(fixedSeed: ByteArray? = null) {
         require(bytes.isNotEmpty()) { "image bytes must not be empty" }
         if (!hasFormatSignature(bytes, format)) return fallback(ImageDimensionFallbackReason.DECODE_FAILED)
         val source = runCatching {
-            ByteArrayInputStream(bytes).use { ImageIO.read(it) }
-        }.getOrNull() ?: return fallback(ImageDimensionFallbackReason.DECODE_FAILED)
+            if (format == ImageFormat.WEBP) VerifiedWebp.read(bytes)
+            else ByteArrayInputStream(bytes).use { ImageIO.read(it) }
+        }.getOrNullUnlessCodecUnavailable() ?: return fallback(ImageDimensionFallbackReason.DECODE_FAILED)
         if (source.width < 1 || source.height < 1) return fallback(ImageDimensionFallbackReason.DECODE_FAILED)
 
         val (targetWidth, targetHeight) = targetDimensions(source.width, source.height)
@@ -143,16 +144,19 @@ class ImageDimensionResizer(fixedSeed: ByteArray? = null) {
             }
         } else image
         ByteArrayOutputStream().use { output ->
-            val writer = ImageIO.getImageWritersByFormatName(format.writerName).asSequence().firstOrNull()
-                ?: return@use null
-            ImageIO.createImageOutputStream(output).use { imageOutput ->
-                writer.output = imageOutput
-                writer.write(compatible)
+            val writer = if (format == ImageFormat.WEBP) HardeningImageCodecs.webpWriter()
+            else ImageIO.getImageWritersByFormatName(format.writerName).asSequence().firstOrNull() ?: return@use null
+            try {
+                ImageIO.createImageOutputStream(output).use { imageOutput ->
+                    writer.output = imageOutput
+                    writer.write(compatible)
+                }
+            } finally {
+                writer.dispose()
             }
-            writer.dispose()
             output.toByteArray().takeIf { hasFormatSignature(it, format) }
         }
-    }.getOrNull()
+    }.getOrNullUnlessCodecUnavailable()
 
     private fun decorate(bytes: ByteArray, format: ImageFormat, salt: ByteArray, source: ByteArray): ByteArray {
         val marker = MessageDigest.getInstance("SHA-256")

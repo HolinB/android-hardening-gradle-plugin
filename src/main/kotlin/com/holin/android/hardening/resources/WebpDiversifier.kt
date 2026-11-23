@@ -492,7 +492,7 @@ private object ImageIoWebpByteEncoder : WebpByteEncoder {
         } finally {
             writer.dispose()
         }
-    }.getOrNull()
+    }.getOrNullUnlessCodecUnavailable()
 }
 
 private fun invokeOptionalSetter(
@@ -530,31 +530,13 @@ internal object VerifiedWebp {
                     reader.dispose()
                 }
             }
-        }.getOrNull()
+        }.getOrNullUnlessCodecUnavailable()
     }
 }
 
-private fun fixedWebpWriter(): ImageWriter {
-    val writers = ImageIO.getImageWritersByMIMEType("image/webp")
-    while (writers.hasNext()) {
-        val writer = writers.next()
-        if (writer.javaClass.name.startsWith(FIXED_WEBP_PACKAGE)) return writer
-        writer.dispose()
-    }
-    error("fixed webp-imageio writer SPI is unavailable")
-}
+private fun fixedWebpWriter(): ImageWriter = HardeningImageCodecs.webpWriter()
 
-private fun fixedWebpReader(): ImageReader {
-    val readers = ImageIO.getImageReadersByMIMEType("image/webp")
-    while (readers.hasNext()) {
-        val reader = readers.next()
-        if (reader.javaClass.name.startsWith(FIXED_WEBP_PACKAGE)) return reader
-        reader.dispose()
-    }
-    error("fixed webp-imageio reader SPI is unavailable")
-}
-
-private const val FIXED_WEBP_PACKAGE = "com.luciad.imageio.webp."
+private fun fixedWebpReader(): ImageReader = HardeningImageCodecs.webpReader()
 
 private fun hasWebpHeader(bytes: ByteArray): Boolean =
     bytes.size >= 16 &&

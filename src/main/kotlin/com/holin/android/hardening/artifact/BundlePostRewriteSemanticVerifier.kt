@@ -756,8 +756,11 @@ class BundlePostRewriteSemanticVerifier {
             return
         }
         if (planned.dimensionChanged) {
-            val original = ImageIO.read(ByteArrayInputStream(before))
-            val candidate = ImageIO.read(ByteArrayInputStream(after))
+            fun decode(bytes: ByteArray) = if (imageExtension(oldPath) == "webp") {
+                com.holin.android.hardening.resources.VerifiedWebp.read(bytes)
+            } else ImageIO.read(ByteArrayInputStream(bytes))
+            val original = decode(before)
+            val candidate = decode(after)
             require(original != null && candidate != null) {
                 "$oldPath dimension-changed image could not be decoded"
             }
