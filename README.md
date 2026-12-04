@@ -1,8 +1,6 @@
 # Android Hardening Gradle Plugin 1.5.8
 
-1.5.8 在 legacy 审计失败时显示冻结区域的源文件、期望与实际摘要，以及基线记录和 Gradle 实测的任务名。迁移 flavor 后，可显式生成候选基线和逐字段差异，审阅后再更新应用基线。此版本包含 1.5.7 的 WebP 编解码修复。
-
-1.5.8 本地交付包为 `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip`，外层校验文件为 `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256`。校验后解压并核对内部 `SHA256SUMS`，消费方使用插件版本 `1.5.8` 及解压后的 `repository`。
+1.5.8 改进了旧插件基线审计。flavor 改名后，`generateHardeningLegacyBaselineCandidate<Variant>` 会实测任务名和冻结配置的摘要，输出 `candidate.json` 和逐字段差异供审阅。构建仍按应用固定的基线执行审计。
 
 选定的加固构建默认支持垃圾代码生成：100 个普通类、8 个禁用且不导出的 Activity、
 每类 10 个生成方法、对应布局及各 40 个 drawable/string。使用 `androidHardening.junkCode`
@@ -11,13 +9,7 @@
 配置、启动开销、复现行为和最终调用链核验见
 [垃圾代码生成说明](docs/junk-code-generation.md)。
 
-[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.8 升级说明](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [1.5.5 升级说明](docs/PLUGIN_GUIDE_1_5_5_ZH.md) | [受控转换与适用性](docs/controlled-transformations.md)
-
-1.5.4 在既有运行时分析和自动清理能力上加入垃圾代码生成及启动调用。继承 1.5.3 对运行时分析器的来源集合及诊断分配优化，精确支持可证明安全的整数格式化，并在每次 Hardening 调用的全部消费者结束后自动清理一次性工作文件。保留 1.5.2 的字符串分级保护、独立预检、资源 ID 容器传播及既有 DSL、任务和报告兼容性。本次交付使用独立的本地 Maven 包，
-不覆盖 1.4.2。构建后校验 `build/distributions/hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256`，
-解压并校验内部 `SHA256SUMS`，消费方以插件版本 `1.5.4` 和 `-PhardeningPluginRepo=<解压目录>/repository` 接入。
-下文的已发布 1.4.2 下载地址继续对应已发布版本；本地验证版使用消费项目的 `./gradlew`。
-适用范围、排除原因和内容保护报告见 [运行时资源保护](docs/runtime-content-protection.md)。
+[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.8 升级说明](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [产物摘要与验证记录](docs/RELEASE_1_5_8_VERIFICATION.md) | [受控转换](docs/controlled-transformations.md) | [运行时资源保护](docs/runtime-content-protection.md)
 
 `com.holin.android.hardening` 是一个面向 Android Application Variant 的本地二进制 Gradle 插件。它在显式授权的
 Variant 和显式声明的代码/资源所有权范围内，复用 R8 映射、稳定化自有名称、审计外部契约、改写并重新签名 AAB，
@@ -47,22 +39,30 @@ Hardening 任务。
 发布包不携带 AGP 或 Kotlin 插件/runtime；消费项目按自己的版本解析它们。便携 ZIP 携带 Hardening 实现、插件 marker、
 固定运行时依赖、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.txt`、`verification-metadata.xml` 和 `SHA256SUMS`。
 
-## 校验并准备 Release ZIP
+## 从源码构建并校验 1.5.8
 
-先从同一 Release 获取 ZIP 和发布的 SHA-256，再进行解压。不要只相信文件名。
+在插件仓库根目录执行构建。`verifyPortableHardeningPlugin` 会生成 portable Maven ZIP 并校验包内容。
 
 ```shell
-shasum -a 256 -c hardening-gradle-plugin-1.4.2-portable-maven.zip.sha256
-mkdir -p .local/hardening-1.4.2
-unzip -q hardening-gradle-plugin-1.4.2-portable-maven.zip -d .local/hardening-1.4.2
-(cd .local/hardening-1.4.2 && shasum -a 256 -c SHA256SUMS)
+./gradlew verifyPortableHardeningPlugin
 ```
 
-Linux 可使用 `sha256sum -c hardening-gradle-plugin-1.4.2-portable-maven.zip.sha256` 校验外层 ZIP，并使用
+将 `build/distributions/` 中的 ZIP 和同名 `.sha256` 文件复制到消费项目根目录。在该目录核对外层摘要和包内文件，预期摘要见[产物验证记录](docs/RELEASE_1_5_8_VERIFICATION.md)。
+
+```shell
+shasum -a 256 -c hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256
+mkdir -p .local/hardening-1.5.8
+unzip -q hardening-gradle-plugin-1.5.8-portable-maven.zip -d .local/hardening-1.5.8
+(cd .local/hardening-1.5.8 && shasum -a 256 -c SHA256SUMS)
+```
+
+Linux 可使用 `sha256sum -c hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256` 校验外层 ZIP，并使用
 `sha256sum -c SHA256SUMS` 校验解压内容。PowerShell 可用
-`Get-FileHash .\hardening-gradle-plugin-1.4.2-portable-maven.zip -Algorithm SHA256` 对照 Release 值。
+`Get-FileHash .\hardening-gradle-plugin-1.5.8-portable-maven.zip -Algorithm SHA256` 对照记录的 ZIP 摘要。
 如启用 Gradle dependency verification，可审阅后把 ZIP 中的 `verification-metadata.xml` 放到消费项目的
 `gradle/verification-metadata.xml`。
+
+从 1.5.4 升级时，`hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256` 仍用于校验旧包。将新包解压到 `.local/hardening-1.5.8`，同时更新消费项目的插件版本和仓库路径。
 
 ## CI 与 Release 边界
 
@@ -71,15 +71,7 @@ push/pull-request 工作流使用 JDK 17，校验 Wrapper 的两类 checksum，�
 不使用 `includeBuild`。独立的手动/每周 Offline TestKit 工作流先联网准备 checksum 固定的
 Gradle/AGP/Kotlin/AAPT2 矩阵，再在同一宿主上离线构建、校验两次并比较结果。
 
-两个工作流都只具有仓库只读权限。ZIP 只在 runner 本地用于比较，job 结束即丢弃；CI 不上传 artifact、不发布插件或
-Maven 仓库、不创建 Release/tag、不安装或运行 App，也不通知外部系统。完成本地审阅并获得明确授权后，Release 交付
-仍由 Actions 之外的本地手动命令执行：
-
-```shell
-gh release upload v1.4.2 \
-  build/distributions/hardening-gradle-plugin-1.4.2-portable-maven.zip \
-  build/distributions/hardening-gradle-plugin-1.4.2-portable-maven.zip.sha256
-```
+工作流使用只读仓库权限，ZIP 仅保存在 runner 上。GitHub Release 及其下载附件由维护者单独发布。
 
 ## `hardeningw` 启动器
 
@@ -145,7 +137,7 @@ pluginManagement {
 plugins {
     id("com.android.application") version "8.13.2" apply false
     id("org.jetbrains.kotlin.android") version "2.3.0" apply false
-    id("com.holin.android.hardening") version "1.4.2" apply false
+    id("com.holin.android.hardening") version "1.5.8" apply false
 }
 ```
 
@@ -161,7 +153,7 @@ plugins {
 直接运行：
 
 ```shell
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   :mobile:bundleDemoQaHardening
 ```
 
@@ -169,13 +161,13 @@ plugins {
 `com.example.legacy` 只是占位，不能直接用于生产构建。以下命令分别调用，不把普通包和 Hardening 包混为一个构建结果：
 
 ```shell
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   -PandroidHardening=false :mobile:bundleDemoQa
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   :mobile:bundleDemoQaHardening
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   -PandroidHardening=true :mobile:captureHardeningBaselineDemoQa
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   -PandroidHardening=true :mobile:compareHardeningDemoQa
 ```
 
@@ -363,6 +355,7 @@ APK 与 AAB 分别委托给当前模块的原有加固任务。AAB 入口不生�
 | 归档 | `archiveHardeningDemoQa` | 直接调用失败 | 仅在验证通过后原子发布状态、AAB 和报告 |
 | AAB 入口 | `hardeningBundleDemoQa` | 失败并打印同名 `-PandroidHardening=true` 命令 | 产出已签名、已验证 hardened AAB |
 | APK 入口 | `hardeningAssembleDemoQa` | 失败并打印同名 opt-in 命令 | 产出并验证已签名 universal APK |
+| 旧插件基线迁移 | `generateHardeningLegacyBaselineCandidateDemoQa` | 可单独运行 | 在 `build/reports/hardening/demoQa/legacy-baseline/` 写入候选 JSON 和变更清单 |
 | Baseline | `captureHardeningBaselineDemoQa` | 直接调用失败 | 捕获不可变的普通/Hardening 自有 AAB/APK baseline；首次 compare 前显式运行一次 |
 | 比较 | `compareHardeningDemoQa` | 直接调用失败 | 与 baseline 比较，强制相对改善 |
 | 外部比较 | `compareExternalHardeningDemoQa` | 直接调用失败 | 使用 `-PandroidHardeningReferenceAab=reference/release.aab` 比较外部 AAB |
@@ -430,8 +423,7 @@ APK/AAB 当作 Hardening 产物。插件也不会调用上传；上传必须在�
 
 便携 ZIP 不包含 AGP/Kotlin，所以“已经解压 ZIP”不等于消费构建已完全离线。仓库维护者可使用
 `prepareOfflineTestKitEnvironment`、`packageOfflineHardeningTestKit` 和 `verifyOfflineHardeningTestKit` 验证完整、checksum 固定的
-离线矩阵。1.4.2 GitHub Release 不附带 Offline TestKit；消费方必须自行准备并校验 Gradle/AGP/Kotlin/AAPT2 与应用依赖，
-不要让离线构建回退到未知宿主缓存或网络。
+离线矩阵。消费方还需准备并校验自己的 Gradle、AGP、Kotlin、AAPT2 和应用依赖。
 
 ## 排障
 

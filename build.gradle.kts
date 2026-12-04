@@ -22,15 +22,12 @@ import javax.xml.parsers.DocumentBuilderFactory
 import groovy.util.Node
 import org.gradle.api.artifacts.ResolvedDependency
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
-import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.api.attributes.plugin.GradlePluginApiVersion
 import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.publish.tasks.GenerateModuleMetadata
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.gradle.api.tasks.bundling.Zip
-import org.gradle.maven.MavenModule
-import org.gradle.maven.MavenPomArtifact
 import org.gradle.util.GradleVersion
 
 plugins {
@@ -46,7 +43,6 @@ data class PortableRuntimeArtifact(
     val classifier: String?,
     val extension: String,
     val file: File,
-    val componentId: ModuleComponentIdentifier,
 ) {
     val coordinate: String = buildString {
         append("$group:$module:$version")
@@ -330,8 +326,7 @@ val portableRuntimeArtifacts = providers.provider {
     configurations.runtimeClasspath.get().resolvedConfiguration.resolvedArtifacts
         .mapNotNull { artifact ->
             val id = artifact.moduleVersion.id
-            val componentId = artifact.id.componentIdentifier as? ModuleComponentIdentifier
-                ?: return@mapNotNull null
+            if (artifact.id.componentIdentifier !is ModuleComponentIdentifier) return@mapNotNull null
             val consumerProvided =
                 (id.group == "com.android.tools.build" && id.name in setOf("gradle", "gradle-api", "builder")) ||
                     id.group.startsWith("org.jetbrains.kotlin")
@@ -345,7 +340,6 @@ val portableRuntimeArtifacts = providers.provider {
                     artifact.classifier,
                     artifact.extension ?: "jar",
                     artifact.file,
-                    componentId,
                 )
             }
         }
@@ -408,56 +402,30 @@ tasks.withType<GenerateModuleMetadata>().configureEach {
 val populatePortableRuntimeRepository = tasks.register("populatePortableRuntimeRepository") {
     val runtimeRepository = portableRuntimeRepository
     val thirdPartyLicenses = portableRuntimeMetadata.map { it.file("THIRD_PARTY_LICENSES.txt") }
+    val licenseCatalog = layout.projectDirectory.file("gradle/portable-runtime-licenses.txt")
+    inputs.file(licenseCatalog)
     inputs.files(configurations.runtimeClasspath)
+    inputs.property("runtimeCoordinates", portableRuntimeArtifacts.map { artifacts ->
+        artifacts.map(PortableRuntimeArtifact::coordinate)
+    })
     outputs.dir(runtimeRepository)
     outputs.file(thirdPartyLicenses)
     doLast {
         val artifacts = portableRuntimeArtifacts.get()
-        val componentIds = artifacts.map(PortableRuntimeArtifact::componentId).distinct()
-        val pomByComponent = dependencies.createArtifactResolutionQuery()
-            .forComponents(componentIds)
-            .withArtifacts(MavenModule::class.java, MavenPomArtifact::class.java)
-            .execute()
-            .resolvedComponents
-            .associate { component ->
-                component.id to component.getArtifacts(MavenPomArtifact::class.java)
-                    .filterIsInstance<ResolvedArtifactResult>()
-                    .singleOrNull()
-                    ?.file
-            }
-        fun fallbackLicenses(artifact: PortableRuntimeArtifact): List<String> = when {
-            artifact.group == "com.google.protobuf" -> listOf("BSD-3-Clause")
-            artifact.group.startsWith("com.google.") -> listOf("Apache-2.0")
-            artifact.group.startsWith("com.android.tools") -> listOf("Apache-2.0")
-            artifact.group.startsWith("com.github.usefulness") -> listOf("Apache-2.0")
-            artifact.group.startsWith("javax.inject") -> listOf("Apache-2.0")
-            artifact.group.startsWith("org.bitbucket.b_c") -> listOf("Apache-2.0")
-            artifact.group.startsWith("org.checkerframework") -> listOf("MIT")
-            artifact.group.startsWith("org.ow2.asm") -> listOf("BSD-3-Clause")
-            artifact.group == "org.slf4j" -> listOf("MIT")
-            else -> error("unknown reviewed portable runtime license for ${artifact.coordinate}")
+        val licenseLines = licenseCatalog.asFile.readLines(Charsets.UTF_8).sorted()
+        val listedCoordinates = licenseLines.map { line ->
+            val fields = line.split(" | ")
+            require(fields.size == 2 && fields.all(String::isNotBlank)) { "Invalid portable runtime license entry: $line" }
+            fields.first()
         }
-        fun licensesFor(pom: File, artifact: PortableRuntimeArtifact): List<String> {
-            require(pom.isFile) { "upstream Maven POM is not a file for ${artifact.coordinate}: $pom" }
-            val factory = DocumentBuilderFactory.newInstance().apply {
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-                isExpandEntityReferences = false
-            }
-            val document = factory.newDocumentBuilder().parse(pom)
-            val licenses = document.getElementsByTagName("license")
-            return (0 until licenses.length).mapNotNull { index ->
-                val children = licenses.item(index).childNodes
-                (0 until children.length)
-                    .map(children::item)
-                    .firstOrNull { child -> child.nodeName == "name" }
-                    ?.textContent
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-            }.distinct().sorted().ifEmpty { fallbackLicenses(artifact) }
+        val resolvedCoordinates = artifacts.map(PortableRuntimeArtifact::coordinate)
+        require(listedCoordinates.sorted() == resolvedCoordinates) {
+            "Review gradle/portable-runtime-licenses.txt for the resolved dependencies. " +
+                "Expected $resolvedCoordinates, found $listedCoordinates"
         }
         val repository = runtimeRepository.get().asFile.toPath()
         project.delete(repository.toFile())
-        val licenseLines = artifacts.map { artifact ->
+        artifacts.forEach { artifact ->
             val directory = repository
                 .resolve(artifact.group.replace('.', '/'))
                 .resolve(artifact.module)
@@ -466,8 +434,6 @@ val populatePortableRuntimeRepository = tasks.register("populatePortableRuntimeR
             val classifier = artifact.classifier?.let { "-$it" }.orEmpty()
             val artifactName = "${artifact.module}-${artifact.version}$classifier.${artifact.extension}"
             Files.copy(artifact.file.toPath(), directory.resolve(artifactName), REPLACE_EXISTING)
-            val pom = pomByComponent[artifact.componentId]
-            val licenses = if (pom == null) fallbackLicenses(artifact) else licensesFor(pom, artifact)
             val pomName = "${artifact.module}-${artifact.version}.pom"
             Files.writeString(
                 directory.resolve(pomName),
@@ -482,8 +448,7 @@ val populatePortableRuntimeRepository = tasks.register("populatePortableRuntimeR
                     appendLine("</project>")
                 },
             )
-            "${artifact.coordinate} | ${licenses.joinToString()}"
-        }.distinct().sorted()
+        }
         val licenseFile = thirdPartyLicenses.get().asFile.toPath()
         Files.createDirectories(licenseFile.parent)
         Files.writeString(

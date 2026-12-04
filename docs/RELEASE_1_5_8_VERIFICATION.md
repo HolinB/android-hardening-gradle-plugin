@@ -31,3 +31,17 @@
 | 目标位图 | 89/89，含 77 张 WebP、12 张 PNG，`PIXEL_EXACT`，数量和字节覆盖率均为 100% |
 
 验证范围为上述定向 JVM 测试及真实应用构建。全量 TestKit、远程 CI、API 26 真机及业务验收待执行。本次交付渠道为本地 portable Maven 仓库。
+
+## 2026-12-04 源码复核与分发构建
+
+从独立源码目录使用 JDK 17、Gradle 8.13 离线重建时，首次生成的实现 JAR 与上表相同，portable ZIP 的摘要却发生变化。差异来自 `THIRD_PARTY_LICENSES.txt` 及其校验行。旧打包逻辑在 Gradle 缓存缺少上游 POM 时按 group 推断许可证，其中把 `smali-dexlib2:3.0.9` 的 BSD 3-Clause 写成了 Apache 2.0。
+
+打包现在使用 `gradle/portable-runtime-licenses.txt` 中的 23 个精确依赖坐标及已核对的许可证名称。漏掉一个坐标的清单在强制执行打包准备任务时失败。分别使用仓库缓存和用户缓存重建，JAR 和 ZIP 均与上表逐字节一致。强制重跑打包也得到相同的 27,436,462 字节 ZIP。启动器固定摘要、外层校验文件、ZIP CRC 和内部 75 项摘要相符。
+
+| 验证条件 | 结果 |
+| --- | --- |
+| 使用仓库原有的 JVM 测试源码 | 852 项通过，8 项失败，1 项跳过。启动器、示例、CI、打包契约的断言仍固定到 1.4.2 或 1.5.4。 |
+| 临时将这些既有测试及消费示例中的版本字面量对齐到 1.5.8，再运行 JVM 测试 | 860 项通过，0 项失败。因本机缺少 PowerShell，1 项跳过。 |
+| 临时对齐消费版本后运行完整 TestKit | 77 项中 68 项通过，9 项失败。6 项仍查找构建结束后已清理的映射工作文件，1 项查找临时的自有产物清单，1 项要求两次构建的交付与清理报告完全相同。固定种子用例在该报告断言之前已确认 AAB、APK 和 R8 mapping 相同。另 1 项因嵌套 Gradle 连接失败，单独重跑其测试类时 9 项全部通过。 |
+
+当前源码的构建和分发验证覆盖 `checkHardeningEnvironment`、`compileKotlin`、`jar`、`validatePlugins` 和 `verifyPortableHardeningPlugin`。应用消费和设备验证的日期与范围见上文。

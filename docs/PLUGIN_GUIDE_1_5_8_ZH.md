@@ -2,6 +2,15 @@
 
 将插件版本、portable Maven 仓库路径和实现 JAR SHA-256 一起更新为本次交付值。核对 portable ZIP 的 `.sha256` 和解压目录的 `SHA256SUMS`。1.5.8 包含 1.5.7 的 WebP codec 修复，消费端可直接使用插件自带的 reader 和 writer。
 
+## 从 1.5.4 升级涉及的变化
+
+| 版本 | 消费项目可观察到的变化 |
+| --- | --- |
+| 1.5.5 | 为泛型 ViewBinding 反射生成 R8 规则。`delivery-verification.json` 将本轮签名产物、mapping 和报告的摘要关联起来。[接入说明](PLUGIN_GUIDE_1_5_5_ZH.md) |
+| 1.5.6 | 运行时字节码分析减少无关指令的来源集合，并复用满足条件的方法分析结果。`--info` 可查看每轮耗时和复用数量。[分析与验证](PLUGIN_GUIDE_1_5_6_ZH.md) |
+| 1.5.7 | 通过插件类加载器注册 WebP reader 和 writer，避免 Gradle 进程提前初始化 ImageIO 后把可处理的图片判为不支持。[修复说明](PLUGIN_GUIDE_1_5_7_ZH.md) |
+| 1.5.8 | 旧插件审计报告基线与实测任务名、冻结区域的位置和摘要。迁移 flavor 时可单独生成候选基线，由应用维护者审阅后采用。 |
+
 ## 为改名后的 flavor 生成候选基线
 
 从应用现有的 `androidHardening.legacyPlugins.baselineFile`（schema v3）出发。例如应用的 variant 为 `demoRelease` 时，在应用根目录执行以下命令。

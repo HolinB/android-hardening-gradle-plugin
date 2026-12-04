@@ -2,6 +2,7 @@
 
 - Show the pinned baseline and both task lists on legacy task-name drift. Show the source path and both SHA-256 values on frozen-region drift, or the reason extraction failed.
 - Add `generateHardeningLegacyBaselineCandidate<Variant>` to write a schema-v3 candidate and a field-level change report for an application migration. Release audits continue to use the application’s pinned file. See the [migration guide](docs/PLUGIN_GUIDE_1_5_8_ZH.md).
+- Pin the license inventory to the 23 versioned runtime artifacts. Offline packaging now reproduces the launcher-pinned ZIP even when the Gradle cache lacks upstream POM metadata. See the [artifact hashes and verification](docs/RELEASE_1_5_8_VERIFICATION.md).
 
 # Android Hardening Gradle Plugin 1.5.7
 

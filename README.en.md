@@ -1,8 +1,6 @@
 # Android Hardening Gradle Plugin 1.5.8
 
-Version 1.5.8 reports the source file and both hashes for frozen-region drift, and both task lists for legacy plugin drift. After a flavor migration, generate a candidate and review its field changes before updating the application baseline. This version includes the WebP codec fix from 1.5.7.
-
-The 1.5.8 local package is `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip`, with its outer checksum in `build/distributions/hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256`. Verify the checksum, extract the package, check its internal `SHA256SUMS`, then use plugin version `1.5.8` and the extracted `repository`.
+Version 1.5.8 improves legacy plugin audits after a flavor rename. `generateHardeningLegacyBaselineCandidate<Variant>` measures task names and frozen configuration hashes, then writes `candidate.json` and a field-by-field diff for review. Builds continue to audit against the baseline pinned by the application.
 
 Selected hardening builds now generate isolated junk payload by default: 100 ordinary classes,
 eight disabled, non-exported Activities, ten generated methods per class, layouts and 40 each
@@ -12,16 +10,7 @@ classloader, normally once per app process. Exact R8 keep rules remain in place;
 the defaults add one runtime dispatcher class. Startup cost grows with the configured counts.
 Ordinary builds remain outside this wiring. See [generation and artifact verification](docs/junk-code-generation.md).
 
-[Chinese](README.md) | [Changelog](CHANGELOG.md) | [1.5.8 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [1.5.5 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_5_ZH.md) | [Controlled transformations](docs/controlled-transformations.md)
-
-Version 1.5.4 adds generated junk code and application startup calls. It includes the 1.5.3 runtime analyzer allocation optimizations, safe integer formatting, and
-automatic removal of invocation scratch files after all consumers finish. It preserves the string groups, preflight checks,
-container propagation, DSL, tasks, and report compatibility from 1.5.2, and is delivered as a separate local Maven package without
-replacing 1.4.2. Verify
-`build/distributions/hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256`, extract it, verify `SHA256SUMS`, then use
-plugin version `1.5.4` with `-PhardeningPluginRepo=<extracted directory>/repository` and the consumer's `./gradlew`.
-The published 1.4.2 download instructions below still refer to that historical release.
-See [runtime resource protection](docs/runtime-content-protection.md) for eligibility and reporting.
+[Chinese](README.md) | [Changelog](CHANGELOG.md) | [1.5.8 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [Artifact hashes and verification (Chinese)](docs/RELEASE_1_5_8_VERIFICATION.md) | [Controlled transformations](docs/controlled-transformations.md) | [Runtime resource protection](docs/runtime-content-protection.md)
 
 `com.holin.android.hardening` is a local binary Gradle plugin for Android application variants. Within explicitly
 selected variants and explicitly declared code/resource ownership, it reuses R8 mappings, assigns stable owned names,
@@ -54,23 +43,30 @@ The portable ZIP does not bundle AGP or the Kotlin plugin/runtime; the consumer 
 It does contain the Hardening implementation and marker, fixed runtime closure, `LICENSE`, `NOTICE`,
 `THIRD_PARTY_LICENSES.txt`, `verification-metadata.xml`, and `SHA256SUMS`.
 
-## Verify and prepare the Release ZIP
+## Build and verify 1.5.8 from source
 
-Obtain the ZIP and published SHA-256 from the same Release. Verify the outer archive before extraction; do not trust the
-name alone.
+Run the following command in the plugin checkout. `verifyPortableHardeningPlugin` builds the portable Maven ZIP and verifies its contents.
 
 ```shell
-shasum -a 256 -c hardening-gradle-plugin-1.4.2-portable-maven.zip.sha256
-mkdir -p .local/hardening-1.4.2
-unzip -q hardening-gradle-plugin-1.4.2-portable-maven.zip -d .local/hardening-1.4.2
-(cd .local/hardening-1.4.2 && shasum -a 256 -c SHA256SUMS)
+./gradlew verifyPortableHardeningPlugin
 ```
 
-On Linux, use `sha256sum -c hardening-gradle-plugin-1.4.2-portable-maven.zip.sha256` for the outer ZIP and
+Copy the ZIP and its `.sha256` file from `build/distributions/` into the consumer project root. Run these commands there and compare the outer hash with the [recorded artifact hash](docs/RELEASE_1_5_8_VERIFICATION.md).
+
+```shell
+shasum -a 256 -c hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256
+mkdir -p .local/hardening-1.5.8
+unzip -q hardening-gradle-plugin-1.5.8-portable-maven.zip -d .local/hardening-1.5.8
+(cd .local/hardening-1.5.8 && shasum -a 256 -c SHA256SUMS)
+```
+
+On Linux, use `sha256sum -c hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256` for the outer ZIP and
 `sha256sum -c SHA256SUMS` for the extracted content. In PowerShell, compare
-`Get-FileHash .\hardening-gradle-plugin-1.4.2-portable-maven.zip -Algorithm SHA256` with the Release value. When Gradle
+`Get-FileHash .\hardening-gradle-plugin-1.5.8-portable-maven.zip -Algorithm SHA256` with the recorded ZIP hash. When Gradle
 dependency verification is enabled, review and place the ZIP's `verification-metadata.xml` at
 `gradle/verification-metadata.xml` in the consumer.
+
+When upgrading from 1.5.4, keep `hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256` with its original ZIP. Extract the new package into `.local/hardening-1.5.8` and update both the consumer plugin version and its repository path.
 
 ## CI and Release boundary
 
@@ -80,16 +76,7 @@ binary consumer fixture resolves the extracted Maven publication without `includ
 Offline TestKit workflow prepares the checksum-pinned Gradle/AGP/Kotlin/AAPT2 matrix online, then performs and compares
 two verified offline rebuilds on the same host.
 
-Both workflows use read-only repository permissions. Their ZIPs exist only in runner-local storage for comparison and
-are discarded with the job; CI does not upload an artifact, publish a plugin/Maven repository, create a Release or tag,
-install/run an app, or notify another system. After local review and explicit authorization, Release delivery remains a
-manual command run outside Actions:
-
-```shell
-gh release upload v1.4.2 \
-  build/distributions/hardening-gradle-plugin-1.4.2-portable-maven.zip \
-  build/distributions/hardening-gradle-plugin-1.4.2-portable-maven.zip.sha256
-```
+Both workflows use read-only repository permissions and keep their archives on the runner. Maintainers publish GitHub Releases and their download assets separately.
 
 ## The `hardeningw` launcher
 
@@ -158,7 +145,7 @@ pluginManagement {
 plugins {
     id("com.android.application") version "8.13.2" apply false
     id("org.jetbrains.kotlin.android") version "2.3.0" apply false
-    id("com.holin.android.hardening") version "1.4.2" apply false
+    id("com.holin.android.hardening") version "1.5.8" apply false
 }
 ```
 
@@ -174,7 +161,7 @@ plugins {
 Direct invocation:
 
 ```shell
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   :mobile:bundleDemoQaHardening
 ```
 
@@ -183,13 +170,13 @@ review and capture a genuine legacy-plugin baseline. The neutral `com.example.le
 used for a production build. Run these commands separately so ordinary and hardened artifacts are not conflated:
 
 ```shell
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   -PandroidHardening=false :mobile:bundleDemoQa
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   :mobile:bundleDemoQaHardening
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   -PandroidHardening=true :mobile:captureHardeningBaselineDemoQa
-./gradlew -PhardeningPluginRepo=.local/hardening-1.4.2/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
   -PandroidHardening=true :mobile:compareHardeningDemoQa
 ```
 
@@ -391,6 +378,7 @@ When upgrading, remove consumer-defined tasks with these names and use the plugi
 | Archive | `archiveHardeningDemoQa` | Direct request fails | Atomically publishes state, AAB, and reports only after verification |
 | AAB entry | `hardeningBundleDemoQa` | Fails and prints its exact `-PandroidHardening=true` command | Produces a signed, verified hardened AAB |
 | APK entry | `hardeningAssembleDemoQa` | Fails and prints its exact opt-in command | Produces and verifies a signed universal APK |
+| Legacy baseline migration | `generateHardeningLegacyBaselineCandidateDemoQa` | Can run independently | Writes a candidate JSON file and a change report under `build/reports/hardening/demoQa/legacy-baseline/` |
 | Baseline | `captureHardeningBaselineDemoQa` | Direct request fails | Captures immutable ordinary/hardened owned AAB/APK evidence; run explicitly before first compare |
 | Compare | `compareHardeningDemoQa` | Direct request fails | Compares against the baseline and enforces relative improvement |
 | External compare | `compareExternalHardeningDemoQa` | Direct request fails | Uses `-PandroidHardeningReferenceAab=reference/release.aab` for an external AAB |
@@ -468,9 +456,7 @@ Prepare the versioned plugin cache and all consumer dependencies in a controlled
 
 The portable ZIP excludes AGP/Kotlin, so extracting it alone does not make the whole consumer build offline. Repository
 maintainers can validate the checksum-pinned matrix with `prepareOfflineTestKitEnvironment`,
-`packageOfflineHardeningTestKit`, and `verifyOfflineHardeningTestKit`. The 1.4.2 GitHub Release does not attach the Offline
-TestKit. Consumers must prepare and verify their own Gradle/AGP/Kotlin/AAPT2 and application dependencies; do not let an
-offline run fall back to an unknown host cache or network.
+`packageOfflineHardeningTestKit`, and `verifyOfflineHardeningTestKit`. Consumers also need to prepare and verify their own Gradle, AGP, Kotlin, AAPT2 and application dependencies.
 
 ## Troubleshooting
 
