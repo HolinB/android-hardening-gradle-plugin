@@ -30,6 +30,8 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore
 import com.android.tools.smali.dexlib2.writer.pool.DexPool
+import com.holin.android.hardening.similarity.OwnedArtifactAnalyzer
+import com.holin.android.hardening.similarity.OwnedArtifactSimilarityScorerV1
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -99,6 +101,8 @@ internal fun nextDetourBudgetScale(
  * targets stay attached to their original mutable locations and are rebased by dexlib2.
  */
 class SafeDexTransformer {
+    private val analyzer = OwnedArtifactAnalyzer()
+
     fun transform(inputDex: ByteArray, request: DexTransformRequest): DexTransformationResult {
         validateRequest(request)
         val input = inputDex.copyOf()
@@ -127,17 +131,9 @@ class SafeDexTransformer {
             return noEligibleMethodsResult(input, minimumAttempt)
         }
         if (!request.enforceMaximumGrowth) {
-            val fullAttempt = rewriteAttempt(
-                input,
-                dex,
-                request,
-                salt,
-                deniedPrefixes,
-                minimumAttempt.dexBytes.size,
-                1.0,
-            )
-            return fullAttempt.takeIf { meetsTransformationGates(it.report, request) }
-                ?: throwTransformationGateFailure(fullAttempt.report, request)
+            // The bounded plan ignores budgetScale, so the first pass already used the full plan.
+            return minimumAttempt.takeIf { meetsTransformationGates(it.report, request) }
+                ?: throwTransformationGateFailure(minimumAttempt.report, request)
         }
         val enforcedMaximumOutputSize = requireNotNull(maximumOutputSize)
         if (minimumAttempt.dexBytes.size.toLong() > enforcedMaximumOutputSize) {
@@ -280,7 +276,7 @@ class SafeDexTransformer {
                     } else {
                         val receiverRegister = initializedReceiverRegister(method, requireNotNull(implementation))
                         when (
-                            val weave = weaveWithShingleFallback(
+                            val weave = chooseLayout(
                                 weaver,
                                 requireNotNull(implementation),
                                 salt,
@@ -295,6 +291,8 @@ class SafeDexTransformer {
                                 } else {
                                     0
                                 },
+                                oldInstructions,
+                                request,
                             )
                         ) {
                             NopWeaveResult.NoSafeBoundary -> {
@@ -431,7 +429,7 @@ class SafeDexTransformer {
         )
     }
 
-    private fun weaveWithShingleFallback(
+    private fun chooseLayout(
         weaver: SafeNopWeaver,
         implementation: MethodImplementation,
         salt: ByteArray,
@@ -440,34 +438,46 @@ class SafeDexTransformer {
         expandConditionals: Boolean,
         receiverRegister: Int?,
         opaqueDiamondCount: Int,
+        original: List<Instruction>,
+        request: DexTransformRequest,
     ): NopWeaveResult {
-        val first = weaver.weave(
-            implementation,
-            salt,
-            methodId,
-            detourPaddingNopCount,
-            expandConditionals,
-            receiverRegister,
-            opaqueDiamondCount,
+        fun attempt(variant: Int, expand: Boolean) = weaver.weave(
+            implementation, salt, methodId, detourPaddingNopCount, expand,
+            receiverRegister, opaqueDiamondCount, variant,
         )
-        if (first !is NopWeaveResult.Candidate || first.shingleEffectiveness + EPSILON >= 1.0) {
-            return first
+        fun effective(candidate: NopWeaveResult.Candidate) = candidate.shingleEffectiveness + EPSILON >= 1.0
+
+        val first = attempt(0, expandConditionals)
+        // Limit extra layout work to scored methods with ample headroom for signed 16-bit branches.
+        // Strict growth mode already searches budgets and retains its original byte allocation.
+        val compareLayouts = !request.enforceMaximumGrowth && original.size in LAYOUT_SEARCH_RANGE
+        if (first == NopWeaveResult.UnstableInstructionEncoding && compareLayouts) {
+            // Keep original branch formats. A compact layout may fit without any expansion.
+            if (original.any { it.opcode == Opcode.GOTO_32 }) return first
+            val compact = attempt(1, false)
+            return if (compact is NopWeaveResult.Candidate && effective(compact)) compact else first
         }
-        for (retry in 1..MAX_SHINGLE_WEAVE_RETRIES) {
-            val candidate = weaver.weave(
-                implementation,
-                salt,
-                "$methodId\u0000shingle-retry-$retry",
-                detourPaddingNopCount,
-                expandConditionals,
-                receiverRegister,
-                opaqueDiamondCount,
-            )
-            if (candidate is NopWeaveResult.Candidate && candidate.shingleEffectiveness + EPSILON >= 1.0) {
-                return candidate
+        if (first !is NopWeaveResult.Candidate || (!compareLayouts && effective(first))) return first
+        val source = if (compareLayouts) analyzer.fingerprint(methodId, original) else null
+        var best: NopWeaveResult.Candidate? = null
+        var lowest = Double.POSITIVE_INFINITY
+        for (variant in 0..MAX_SHINGLE_WEAVE_RETRIES) {
+            if (variant > 2 && best != null) break
+            val candidate = if (variant == 0) first else {
+                val layout = if (compareLayouts) variant else variant + 2
+                attempt(layout, expandConditionals) as? NopWeaveResult.Candidate ?: continue
+            }
+            if (!effective(candidate)) continue
+            if (source == null) return candidate
+            if (candidate.simHashDistance < request.minimumSimHashDistance) continue
+            val fingerprint = analyzer.fingerprint(methodId, candidate.implementation.instructions)
+            val similarity = OwnedArtifactSimilarityScorerV1.methodSimilarity(source, fingerprint)
+            if (similarity < lowest || (similarity == lowest && candidate.simHashDistance > (best?.simHashDistance ?: -1))) {
+                best = candidate
+                lowest = similarity
             }
         }
-        return first
+        return best ?: first
     }
 
     private fun meetsTransformationGates(
@@ -1071,6 +1081,7 @@ class SafeDexTransformer {
         const val MAX_BUDGET_UTILIZATION = 0.84
         const val MAX_BUDGET_SEARCH_ATTEMPTS = 8
         const val MAX_SHINGLE_WEAVE_RETRIES = 16
+        val LAYOUT_SEARCH_RANGE = 12..4096
         const val DETOUR_BUDGET_ID = "<detour-budget>"
         const val DETOUR_ORDER_SUFFIX = "\u0000detour-order"
         const val DETOUR_CAP_SUFFIX = "\u0000detour-cap"

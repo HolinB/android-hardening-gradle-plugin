@@ -8,7 +8,7 @@ import groovy.json.JsonSlurper
 data class JunkCodePolicy(
     val enabled: Boolean = true,
     val packageCount: Int = 4,
-    val classCount: Int = 100,
+    val classCount: Int = 192,
     val activityCount: Int = 8,
     val methodCountPerClass: Int = 10,
     val drawableCount: Int = 40,
@@ -37,7 +37,7 @@ data class JunkCodePolicy(
     )
 
     companion object {
-        const val GENERATOR_VERSION = 2
+        const val GENERATOR_VERSION = 3
 
         fun decode(text: String): JunkCodePolicy {
             StrictJson.validateDocument(text)

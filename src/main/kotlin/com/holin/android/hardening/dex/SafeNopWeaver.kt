@@ -27,6 +27,7 @@ internal class SafeNopWeaver {
         expandConditionals: Boolean,
         receiverRegister: Int? = null,
         opaqueDiamondCount: Int = 0,
+        layoutVariant: Int = 0,
     ): NopWeaveResult {
         require(detourPaddingNopCount > 0) { "detour payload must contain at least one unreachable instruction" }
         require(opaqueDiamondCount >= 0) { "opaque diamond count must not be negative" }
@@ -42,26 +43,40 @@ internal class SafeNopWeaver {
             if (implementation.registerCount > 0) MIN_MARKER_PAYLOAD_INSTRUCTIONS else 0,
         )
         val original = implementation.instructions.toList()
-        val conditionallyExpanded = if (expandConditionals) {
-            ConditionalBranchExpander.expand(implementation)
-                ?: return NopWeaveResult.UnstableInstructionEncoding
+        val layoutKey = if (layoutVariant == 0) methodId else "$methodId\u0000layout/$layoutVariant"
+        val expanded = if (expandConditionals) {
+            // Retain the first expansion. Alternate only subsequent branches whose direct
+            // encoding cannot be confused with an existing inverse + goto/32 pair.
+            val varyBranches = layoutVariant in 1..2 && original.none { it.opcode == Opcode.GOTO_32 }
+            var first = true
+            ConditionalBranchExpander.expand(implementation) { index ->
+                val expand = first || !varyBranches || saltedIndex(salt, layoutKey, index, 2) == 0
+                first = false
+                expand
+            } ?: return NopWeaveResult.UnstableInstructionEncoding
         } else {
             requireNotNull(ImmutableMethodImplementation.of(implementation))
         }
-        val expanded = conditionallyExpanded
         val expandedInstructions = expanded.instructions.toList()
-        val prepared = chooseBoundaryVariants(expandedInstructions, salt, methodId).firstNotNullOfOrNull { boundaries ->
+        // For unexpanded branches, try the rightmost safe position to keep jumps short.
+        // Otherwise vary the number of possible positions in each instruction window.
+        val choices = when (layoutVariant) {
+            1 -> if (expandConditionals) 3 else 1
+            2 -> SHINGLE_WIDTH - 1
+            else -> 2
+        }
+        val prepared = chooseBoundaryVariants(expandedInstructions, salt, layoutKey, choices).firstNotNullOfOrNull { boundaries ->
             val mutable = MutableMethodImplementation(expanded)
             boundaries.sorted().forEachIndexed { inserted, originalBoundary ->
                 mutable.addInstruction(originalBoundary + inserted, BuilderInstruction10x(Opcode.NOP))
             }
             paddingInstructions(
-                original = original,
-                wovenEntryPrefix = CommonOpcodeShingles.tokens(mutable.instructions).take(SHINGLE_WIDTH - 1),
-                registerCount = implementation.registerCount,
-                salt = salt,
-                methodId = methodId,
-                count = payloadInstructionCount,
+                original,
+                CommonOpcodeShingles.tokens(mutable.instructions).take(SHINGLE_WIDTH - 1),
+                implementation.registerCount,
+                salt,
+                layoutKey,
+                payloadInstructionCount,
             )?.let { payload -> PreparedWeave(mutable, boundaries, payload) }
         } ?: return NopWeaveResult.NoSafeBoundary
         val mutable = prepared.implementation
@@ -71,12 +86,12 @@ internal class SafeNopWeaver {
         } else {
             payloadChunkSizes(payloadInstructionCount, opaqueDiamondCount).mapIndexed { index, size ->
                 paddingInstructions(
-                    original = original,
-                    wovenEntryPrefix = CommonOpcodeShingles.tokens(mutable.instructions).take(SHINGLE_WIDTH - 1),
-                    registerCount = implementation.registerCount,
-                    salt = salt,
-                    methodId = "$methodId\u0000opaque-chunk-$index",
-                    count = size,
+                    original,
+                    CommonOpcodeShingles.tokens(mutable.instructions).take(SHINGLE_WIDTH - 1),
+                    implementation.registerCount,
+                    salt,
+                    "$layoutKey\u0000opaque-chunk-$index",
+                    size,
                 ) ?: return NopWeaveResult.NoSafeBoundary
             }
         }
@@ -190,33 +205,32 @@ internal class SafeNopWeaver {
             opcodeCounts.getValue(chunks[chunkIndex][instructionIndex].opcode) > 1
         }
         check(allAvailableSlots.size >= markers.size) { "bounded unreachable payload has no room for exact string markers" }
+        val originalWindows = oldShingles.mapTo(hashSetOf()) { it.split('\u001f') }
+        val windows = 0..layoutTokens.size - SHINGLE_WIDTH
         fun selectSlots(candidates: List<Pair<Int, Int>>): List<Pair<Int, Int>>? {
             if (candidates.size < markers.size) return null
             val rotation = saltedIndex(salt, "$methodId\u0000marker-slots", 0, candidates.size)
             val orderedSlots = candidates.drop(rotation) + candidates.take(rotation)
+            val slotOrder = IntArray(layoutTokens.size) { -1 }
+            orderedSlots.forEachIndexed { order, slot -> slotOrder[slotTokenIndexes.getValue(slot)] = order }
             val selectedSlots = ArrayList<Pair<Int, Int>>(markers.size)
             var visitedStates = 0
 
             fun remainingSlotsCanRepairViolations(start: Int): Boolean {
-                val remainingTokenIndexes = orderedSlots.subList(start, orderedSlots.size)
-                    .mapTo(hashSetOf()) { slotTokenIndexes.getValue(it) }
-                val violationStarts = if (layoutTokens.size < SHINGLE_WIDTH) {
-                    listOf(0).takeIf { layoutTokens.joinToString("\u001f") in oldShingles }.orEmpty()
-                } else {
-                    (0..layoutTokens.size - SHINGLE_WIDTH).filter { index ->
-                        layoutTokens.subList(index, index + SHINGLE_WIDTH).joinToString("\u001f") in oldShingles
-                    }
-                }
-                return violationStarts.all { violationStart ->
-                    (violationStart until violationStart + SHINGLE_WIDTH).any(remainingTokenIndexes::contains)
+                // Markers can only turn a token into "const". Replacing an existing
+                // constant cannot break a matching window, even if the slot is still free.
+                return windows.all { index ->
+                    val end = index + SHINGLE_WIDTH
+                    layoutTokens.subList(index, end) !in originalWindows ||
+                        (index until end).any { slotOrder[it] >= start && layoutTokens[it] != "const" }
                 }
             }
 
             fun choose(start: Int): Boolean {
                 if (++visitedStates > MAX_MARKER_SLOT_SEARCH_STATES) return false
-                if (selectedSlots.size == markers.size) {
-                    return CommonOpcodeShingles.shingles(layoutTokens).none(oldShingles::contains)
-                }
+                val complete = selectedSlots.size == markers.size
+                if (!remainingSlotsCanRepairViolations(if (complete) orderedSlots.size else start)) return false
+                if (complete) return true
                 val remainingNeeded = markers.size - selectedSlots.size
                 for (candidateIndex in start..orderedSlots.size - remainingNeeded) {
                     if (visitedStates >= MAX_MARKER_SLOT_SEARCH_STATES) return false
@@ -225,7 +239,7 @@ internal class SafeNopWeaver {
                     val previous = layoutTokens[tokenIndex]
                     layoutTokens[tokenIndex] = "const"
                     selectedSlots += slot
-                    if (remainingSlotsCanRepairViolations(candidateIndex + 1) && choose(candidateIndex + 1)) {
+                    if (choose(candidateIndex + 1)) {
                         return true
                     }
                     selectedSlots.removeAt(selectedSlots.lastIndex)
@@ -365,6 +379,7 @@ internal class SafeNopWeaver {
         instructions: List<Instruction>,
         salt: ByteArray,
         methodId: String,
+        choices: Int,
     ): List<Set<Int>> {
         if (instructions.isEmpty()) return emptyList()
         val safe = (0..instructions.size).filterTo(linkedSetOf()) { boundary ->
@@ -376,10 +391,10 @@ internal class SafeNopWeaver {
             (1 until SHINGLE_WIDTH).filter(safe::contains)
         }
         if (firstCandidates.isEmpty()) return emptyList()
-        val primaryCandidates = firstCandidates.takeLast(minOf(2, firstCandidates.size))
+        val primaryCandidates = firstCandidates.takeLast(choices)
         val primary = primaryCandidates[saltedIndex(salt, methodId, 0, primaryCandidates.size)]
         return (listOf(primary) + firstCandidates.filterNot { it == primary }).mapNotNull { firstBoundary ->
-            chooseBoundaries(instructions, safe, salt, methodId, firstBoundary)
+            chooseBoundaries(instructions, safe, salt, methodId, firstBoundary, choices)
         }.distinct()
     }
 
@@ -389,6 +404,7 @@ internal class SafeNopWeaver {
         salt: ByteArray,
         methodId: String,
         firstBoundary: Int,
+        choices: Int,
     ): Set<Int>? {
         if (instructions.size < SHINGLE_WIDTH) return setOf(firstBoundary)
 
@@ -398,7 +414,7 @@ internal class SafeNopWeaver {
             if (windowBoundaries.any(selected::contains)) continue
             val candidates = windowBoundaries.filter(safe::contains)
             if (candidates.isEmpty()) return null
-            val rightmost = candidates.takeLast(minOf(2, candidates.size))
+            val rightmost = candidates.takeLast(choices)
             selected += rightmost[saltedIndex(salt, methodId, start, rightmost.size)]
         }
         return selected

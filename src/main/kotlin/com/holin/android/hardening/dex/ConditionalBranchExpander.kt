@@ -11,11 +11,14 @@ import com.android.tools.smali.dexlib2.iface.MethodImplementation
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 
 internal object ConditionalBranchExpander {
-    fun expand(implementation: MethodImplementation): ImmutableMethodImplementation? {
+    fun expand(
+        implementation: MethodImplementation,
+        shouldExpand: (Int) -> Boolean = { true },
+    ): ImmutableMethodImplementation? {
         val mutable = MutableMethodImplementation(implementation)
         val original = mutable.instructions.toList()
         val plans = original.mapIndexedNotNull { index, instruction ->
-            if (index + 1 >= mutable.instructions.size || inverse(instruction.opcode) == null) {
+            if (index + 1 >= original.size || inverse(instruction.opcode) == null || !shouldExpand(index)) {
                 null
             } else {
                 ExpansionPlan(index, instruction, (instruction as BuilderOffsetInstruction).target)
@@ -30,10 +33,10 @@ internal object ConditionalBranchExpander {
             mutable.addInstruction(plan.index + 1, BuilderInstruction30t(Opcode.GOTO_32, plan.trueTarget))
         }
         val expanded = requireNotNull(ImmutableMethodImplementation.of(mutable))
+        val expandedIndexes = plans.mapTo(hashSetOf()) { it.index }
         val expectedOpcodes = original.flatMapIndexed { index, instruction ->
-            inverse(instruction.opcode)?.takeIf { index + 1 < original.size }?.let { inverse ->
-                listOf(inverse, Opcode.GOTO_32)
-            } ?: listOf(instruction.opcode)
+            if (index in expandedIndexes) listOf(requireNotNull(inverse(instruction.opcode)), Opcode.GOTO_32)
+            else listOf(instruction.opcode)
         }
         return expanded.takeIf { candidate -> candidate.instructions.map { it.opcode } == expectedOpcodes }
     }

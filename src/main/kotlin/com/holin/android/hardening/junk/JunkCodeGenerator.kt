@@ -11,11 +11,11 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.random.Random
 import org.objectweb.asm.ClassWriter
-import org.objectweb.asm.Label
 import org.objectweb.asm.Opcodes.*
 
-internal data class JunkClass(val name: String, val methods: List<String>, val layout: String?)
+internal data class JunkClass(val name: String, val methods: List<JunkMethod>, val layout: String?)
 internal data class JunkResource(val type: String, val name: String, val value: String = "")
 
 internal data class JunkCodeInventory(
@@ -29,12 +29,17 @@ internal data class JunkCodeInventory(
     val files: Map<String, String>,
     val generatedBytes: Long,
     val runtime: JunkRuntime?,
+    val generatorVersion: Int = JunkCodePolicy.GENERATOR_VERSION,
 ) {
     fun encode(): String = JsonOutput.toJson(linkedMapOf(
-        "schemaVersion" to 2, "generatorVersion" to JunkCodePolicy.GENERATOR_VERSION,
+        "schemaVersion" to generatorVersion, "generatorVersion" to generatorVersion,
         "variant" to variant, "namespace" to namespace, "policy" to policy.toMap(),
         "lineageSeedSha256" to lineageSeedSha256, "contentSaltSha256" to contentSaltSha256,
-        "classes" to classes.map { linkedMapOf("name" to it.name, "methods" to it.methods, "layout" to it.layout) },
+        "classes" to classes.map { item ->
+            linkedMapOf<String, Any?>("name" to item.name, "methods" to item.methods.map { it.name }, "layout" to item.layout).apply {
+                if (generatorVersion >= 3) put("descriptors", item.methods.map { it.descriptor })
+            }
+        },
         "resources" to resources.map { linkedMapOf("type" to it.type, "name" to it.name, "value" to it.value) },
         "files" to files, "generatedBytes" to generatedBytes,
         "runtime" to runtime?.toMap(),
@@ -45,13 +50,18 @@ internal data class JunkCodeInventory(
             val text = Files.readString(path)
             StrictJson.validateDocument(text)
             val data = JsonSlurper().parseText(text) as Map<*, *>
-            require(data["schemaVersion"] == 2 && data["generatorVersion"] == JunkCodePolicy.GENERATOR_VERSION) {
+            val version = data["generatorVersion"] as Int
+            require(data["schemaVersion"] == version && version in 2..JunkCodePolicy.GENERATOR_VERSION) {
                 "unsupported junkCode inventory version"
             }
             val policy = JunkCodePolicy.decode(JsonOutput.toJson(data["policy"]))
             val classes = (data["classes"] as List<*>).map { value ->
                 val row = value as Map<*, *>
-                JunkClass(row["name"] as String, (row["methods"] as List<*>).map { it as String }, row["layout"] as String?)
+                val owner = row["name"] as String
+                val names = row["methods"] as List<*>
+                val descriptors = if (version == 2) List(names.size) { "(I)I" } else row["descriptors"] as List<*>
+                require(names.size == descriptors.size && names.toSet().size == names.size) { "invalid junkCode signatures" }
+                JunkClass(owner, names.indices.map { JunkMethod(owner, names[it] as String, descriptors[it] as String) }, row["layout"] as String?)
             }
             val resources = (data["resources"] as List<*>).map { value ->
                 val row = value as Map<*, *>
@@ -66,14 +76,14 @@ internal data class JunkCodeInventory(
             ).filterValues { it > 0 } && resources.map { it.type to it.name }.distinct().size == resources.size) {
                 "junkCode resource inventory does not match its policy"
             }
-            val runtime = (data["runtime"] as? Map<*, *>)?.let(JunkRuntime::decode)
+            val runtime = (data["runtime"] as? Map<*, *>)?.let { JunkRuntime.decode(it, version) }
             require((runtime != null) == classes.any { it.methods.isNotEmpty() }) { "junkCode runtime entry missing or unexpected" }
             runtime?.validate(classes)
             return JunkCodeInventory(
                 data["variant"] as String, data["namespace"] as String, policy,
                 data["lineageSeedSha256"] as String, data["contentSaltSha256"] as String,
                 classes, resources, (data["files"] as Map<*, *>).entries.associate { it.key as String to it.value as String },
-                (data["generatedBytes"] as Number).toLong(), runtime,
+                (data["generatedBytes"] as Number).toLong(), runtime, version,
             )
         }
     }
@@ -101,10 +111,16 @@ internal object JunkCodeGenerator {
         fun token(purpose: String): String = Sha256.hex(bytes(seed, purpose)).take(24)
         val root = "$namespace.hjn${token("package")}"
         val prefix = "hjn_${token("resource")}_"
-        val methods = (0 until policy.methodCountPerClass).map { "m${token("method/$it")}" }
+        fun random(purpose: String) = Random(ByteBuffer.wrap(bytes(salt, purpose)).long)
         val classes = (0 until (policy.classCount + policy.activityCount)).map { index ->
             val activity = index >= policy.classCount
-            JunkClass("$root.p${index % policy.packageCount}.C${token("class/$index")}", methods,
+            val owner = "$root.p${index % policy.packageCount}.C${token("class/$index")}"
+            val methods = List(policy.methodCountPerClass) { ordinal ->
+                val identity = bytes(seed, "method/$index/$ordinal")
+                val signature = JunkMethod.SIGNATURES[(identity.last().toInt() and 255) % JunkMethod.SIGNATURES.size]
+                JunkMethod(owner, "m${Sha256.hex(identity).take(24)}", signature)
+            }
+            JunkClass(owner, methods,
                 if (activity) "${prefix}layout_${index - policy.classCount}" else null)
         }
         val resources = buildList {
@@ -112,7 +128,7 @@ internal object JunkCodeGenerator {
             repeat(policy.drawableCount) { add(JunkResource("drawable", "${prefix}drawable_$it")) }
             repeat(policy.stringCount) { add(JunkResource("string", "${prefix}string_$it", Sha256.hex(bytes(salt, "string/$it")))) }
         }
-        val runtime = JunkRuntime.create(classes) { "$root.C${token("runtime/$it")}" }
+        val runtime = JunkRuntime.create(classes, random("call-graph/$root")) { "$root.C${token("runtime/$it")}" }
         ZipOutputStream(Files.newOutputStream(output.resolve("classes.jar"))).use { zip ->
             classes.sortedBy { it.name }.forEach { item ->
                 val owner = item.name.replace('.', '/')
@@ -123,10 +139,8 @@ internal object JunkCodeGenerator {
                     visitCode(); visitVarInsn(ALOAD, 0); visitMethodInsn(INVOKESPECIAL, parent, "<init>", "()V", false)
                     visitInsn(RETURN); visitMaxs(0, 0); visitEnd()
                 }
-                item.methods.forEachIndexed { index, method ->
-                    val constant = ByteBuffer.wrap(bytes(salt, "${item.name}/$method")).int
-                    val target = classes.firstOrNull()?.takeIf { index > 0 }
-                    writeMethod(writer, method, index % 5, constant, target)
+                item.methods.forEach { method ->
+                    JunkMethodTemplates.write(writer, method, random("${item.name}/${method.name}"), runtime?.links?.get(method))
                 }
                 if (item.layout != null) writer.visitMethod(ACC_PROTECTED, "onCreate", "(Landroid/os/Bundle;)V", null, null).apply {
                     visitCode(); visitVarInsn(ALOAD, 0); visitVarInsn(ALOAD, 1)
@@ -175,46 +189,5 @@ internal object JunkCodeGenerator {
             files.associate { output.relativize(it).toString().replace('\\', '/') to Sha256.file(it) }, files.sumOf(Files::size), runtime)
         write("inventory.json", inventory.encode())
         return inventory
-    }
-
-    private fun writeMethod(writer: ClassWriter, name: String, template: Int, constant: Int, target: JunkClass?) {
-        writer.visitMethod(ACC_PUBLIC or ACC_STATIC, name, "(I)I", null, null).apply {
-            visitCode()
-            when (template) {
-                1 -> {
-                    val negative = Label()
-                    visitVarInsn(ILOAD, 0); visitJumpInsn(IFLT, negative)
-                    visitVarInsn(ILOAD, 0); visitLdcInsn(constant); visitInsn(IADD); visitInsn(IRETURN)
-                    visitLabel(negative); visitVarInsn(ILOAD, 0); visitLdcInsn(constant); visitInsn(ISUB)
-                }
-                2 -> {
-                    visitVarInsn(ILOAD, 0); visitVarInsn(ISTORE, 1)
-                    visitInsn(ICONST_0); visitVarInsn(ISTORE, 2)
-                    val loop = Label(); val end = Label()
-                    visitLabel(loop); visitVarInsn(ILOAD, 2); visitIntInsn(BIPUSH, 8); visitJumpInsn(IF_ICMPGE, end)
-                    visitVarInsn(ILOAD, 1); visitLdcInsn(constant); visitInsn(IXOR)
-                    visitVarInsn(ILOAD, 2); visitInsn(IADD); visitVarInsn(ISTORE, 1)
-                    visitIincInsn(2, 1); visitJumpInsn(GOTO, loop); visitLabel(end); visitVarInsn(ILOAD, 1)
-                }
-                3 -> {
-                    val first = Label(); val second = Label(); val other = Label(); val end = Label()
-                    visitVarInsn(ILOAD, 0); visitInsn(ICONST_3); visitInsn(IAND)
-                    visitLookupSwitchInsn(other, intArrayOf(0, 1), arrayOf(first, second))
-                    visitLabel(first); visitLdcInsn(constant); visitJumpInsn(GOTO, end)
-                    visitLabel(second); visitLdcInsn(constant.inv()); visitJumpInsn(GOTO, end)
-                    visitLabel(other); visitVarInsn(ILOAD, 0); visitLabel(end)
-                }
-                4 -> {
-                    visitVarInsn(ILOAD, 0)
-                    if (target != null) visitMethodInsn(INVOKESTATIC, target.name.replace('.', '/'), target.methods.first(), "(I)I", false)
-                    visitLdcInsn(constant); visitInsn(IADD)
-                }
-                else -> {
-                    visitVarInsn(ILOAD, 0); visitLdcInsn(constant); visitInsn(IXOR)
-                    visitIntInsn(BIPUSH, 3); visitInsn(IUSHR)
-                }
-            }
-            visitInsn(IRETURN); visitMaxs(0, 0); visitEnd()
-        }
     }
 }

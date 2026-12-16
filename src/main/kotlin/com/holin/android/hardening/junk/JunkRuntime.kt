@@ -3,47 +3,128 @@ package com.holin.android.hardening.junk
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Label
+import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes.*
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode
+import kotlin.random.Random
 
-internal data class JunkMethod(val owner: String, val name: String) {
-    fun toMap(): Map<String, String> = linkedMapOf("owner" to owner, "name" to name)
+internal data class JunkMethod(val owner: String, val name: String, val descriptor: String = "(I)I") {
+    init {
+        require(descriptor in SIGNATURES) { "unsupported junkCode signature: $descriptor" }
+    }
+
+    fun toMap(): Map<String, String> = linkedMapOf("owner" to owner, "name" to name).apply {
+        if (descriptor != "(I)I") put("descriptor", descriptor)
+    }
+
+    /** Each call consumes and produces one integer, including at a chain boundary. */
+    fun emitCall(visitor: MethodVisitor) {
+        when (descriptor.substringBefore(')')) {
+            "(II" -> visitor.visitInsn(DUP)
+            "(III" -> {
+                visitor.visitInsn(DUP)
+                visitor.visitInsn(DUP)
+            }
+            "(J" -> visitor.visitInsn(I2L)
+            "(JI" -> {
+                visitor.visitInsn(DUP)
+                visitor.visitInsn(I2L)
+                visitor.visitInsn(DUP2_X1)
+                visitor.visitInsn(POP2)
+            }
+        }
+        visitor.visitMethodInsn(INVOKESTATIC, owner.replace('.', '/'), name, descriptor, false)
+        if (descriptor.endsWith('J')) visitor.visitInsn(L2I)
+    }
+
+    companion object {
+        val SIGNATURES = listOf("(I)I", "(II)I", "(III)I", "(J)I", "(JI)I", "(I)J", "(II)J", "(J)J")
+
+        fun decode(data: Map<*, *>) = JunkMethod(
+            data["owner"] as String, data["name"] as String, if (data.containsKey("descriptor")) data["descriptor"] as String else "(I)I",
+        )
+    }
 }
 
 internal data class JunkCallGroup(val name: String, val targets: List<JunkMethod>)
 
-/** A bounded, acyclic call tree. Infrastructure is separate from configured payload counts. */
-internal data class JunkRuntime(val entryClass: String, val groups: List<JunkCallGroup>) {
-    fun toMap(): Map<String, Any> = linkedMapOf(
+/** Class references may be reciprocal. Each method belongs to exactly one bounded chain. */
+internal data class JunkRuntime(
+    val entryClass: String,
+    val groups: List<JunkCallGroup>,
+    val links: Map<JunkMethod, JunkMethod>,
+) {
+    fun toMap(): Map<String, Any> = linkedMapOf<String, Any>(
         "entryClass" to entryClass,
         "entryMethod" to "run",
         "groups" to groups.map { linkedMapOf("name" to it.name, "targets" to it.targets.map(JunkMethod::toMap)) },
-    )
+    ).apply {
+        if (links.isNotEmpty()) put("links", links.map { listOf(it.key.toMap(), it.value.toMap()) })
+    }
 
     fun validate(classes: List<JunkClass>) {
-        val payload = classes.flatMap { item -> item.methods.map { JunkMethod(item.name, it) } }.toSet()
+        val payload = classes.flatMap { it.methods }.toSet()
         val support = groups.map { it.name }.toSet()
         require(groups.isNotEmpty() && support.size == groups.size && groups.last().name == entryClass &&
             support.intersect(classes.map { it.name }.toSet()).isEmpty()) { "invalid junkCode runtime classes" }
+        require(links.all { (from, to) -> from in payload && to in payload && from.owner != to.owner }) {
+            "invalid junkCode cross-class call"
+        }
         val available = payload.toMutableSet()
-        val consumed = mutableSetOf<JunkMethod>()
         groups.forEach { group ->
             require(group.targets.isNotEmpty() && group.targets.size <= MAX_TARGETS) { "invalid junkCode call group size" }
-            group.targets.forEach { target ->
-                require(target in available && consumed.add(target)) { "invalid, repeated or cyclic junkCode call target" }
+            group.targets.forEach { root ->
+                var method: JunkMethod? = root
+                var depth = 0
+                while (method != null) {
+                    require(++depth <= MAX_DEPTH && available.remove(method)) {
+                        "invalid, repeated or cyclic junkCode call target"
+                    }
+                    method = links[method]
+                }
             }
             available.add(JunkMethod(group.name, "compute"))
         }
-        require(consumed == available - JunkMethod(entryClass, "compute")) { "junkCode runtime does not cover every generated method" }
+        require(available == setOf(JunkMethod(entryClass, "compute"))) { "junkCode runtime does not cover every generated method" }
     }
 
     companion object {
         const val MAX_TARGETS = 2048
+        const val MAX_DEPTH = 5
 
-        fun create(classes: List<JunkClass>, name: (String) -> String): JunkRuntime? {
-            var targets = classes.flatMap { item -> item.methods.map { JunkMethod(item.name, it) } }
-            if (targets.isEmpty()) return null
+        fun create(classes: List<JunkClass>, random: Random, name: (String) -> String): JunkRuntime? {
+            val count = classes.firstOrNull()?.methods?.size ?: return null
+            if (count == 0) return null
+            val rows = classes.map { it.methods.shuffled(random) }
+            val roots = mutableListOf<JunkMethod>()
+            val links = linkedMapOf<JunkMethod, JunkMethod>()
+            fun chain(methods: List<JunkMethod>) {
+                roots.add(methods.first())
+                methods.zipWithNext { caller, callee -> links[caller] = callee }
+            }
+
+            // Pair fresh classes in each round. A.f -> B.g and B.h -> A.i never revisit a method.
+            var offset = 0
+            while (offset < count) {
+                val width = minOf(count - offset, 2 + random.nextInt(MAX_DEPTH - 1))
+                val shuffled = rows.shuffled(random)
+                if (width == 1) {
+                    shuffled.map { it[offset] }.chunked(MAX_DEPTH).forEach(::chain)
+                } else {
+                    shuffled.chunked(2).forEach { pair ->
+                        if (pair.size == 1) {
+                            roots.addAll(pair.single().subList(offset, offset + width))
+                        } else {
+                            for (start in pair.indices) {
+                                chain(List(width) { step -> pair[(start + step) % 2][offset + step] })
+                            }
+                        }
+                    }
+                }
+                offset += width
+            }
+            var targets: List<JunkMethod> = roots.shuffled(random)
             val groups = mutableListOf<JunkCallGroup>()
             var level = 0
             while (targets.size > MAX_TARGETS) {
@@ -56,18 +137,28 @@ internal data class JunkRuntime(val entryClass: String, val groups: List<JunkCal
             }
             val entry = name("entry")
             groups.add(JunkCallGroup(entry, targets))
-            return JunkRuntime(entry, groups).also { it.validate(classes) }
+            return JunkRuntime(entry, groups, links).also { it.validate(classes) }
         }
 
-        fun decode(data: Map<*, *>): JunkRuntime {
+        fun decode(data: Map<*, *>, version: Int): JunkRuntime {
             require(data["entryMethod"] == "run") { "unsupported junkCode runtime entry" }
-            return JunkRuntime(data["entryClass"] as String, (data["groups"] as List<*>).map { value ->
+            val groups = (data["groups"] as List<*>).map { value ->
                 val group = value as Map<*, *>
-                JunkCallGroup(group["name"] as String, (group["targets"] as List<*>).map { target ->
-                    val method = target as Map<*, *>
-                    JunkMethod(method["owner"] as String, method["name"] as String)
-                })
-            })
+                JunkCallGroup(group["name"] as String, (group["targets"] as List<*>).map { JunkMethod.decode(it as Map<*, *>) })
+            }
+            val links = linkedMapOf<JunkMethod, JunkMethod>()
+            if (data.containsKey("links")) {
+                require(version >= 3) { "unexpected legacy junkCode links" }
+                (data["links"] as List<*>).forEach { value ->
+                    val edge = value as List<*>
+                    require(edge.size == 2)
+                    val caller = JunkMethod.decode(edge.first() as Map<*, *>)
+                    require(links.put(caller, JunkMethod.decode(edge.last() as Map<*, *>)) == null) {
+                        "duplicate junkCode caller"
+                    }
+                }
+            }
+            return JunkRuntime(data["entryClass"] as String, groups, links)
         }
     }
 }
@@ -86,7 +177,7 @@ internal object JunkRuntimeBytecode {
         }
         writer.visitMethod(ACC_PUBLIC or ACC_STATIC, "compute", "(I)I", null, null).apply {
             visitCode(); visitVarInsn(ILOAD, 0)
-            group.targets.forEach { visitMethodInsn(INVOKESTATIC, it.owner.replace('.', '/'), it.name, "(I)I", false) }
+            group.targets.forEach { it.emitCall(this) }
             visitInsn(IRETURN); visitMaxs(0, 0); visitEnd()
         }
         if (entry) {

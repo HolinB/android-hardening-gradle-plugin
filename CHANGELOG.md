@@ -1,3 +1,10 @@
+# Android Hardening Gradle Plugin 1.5.9
+
+- Upgrade generated junk code to the v3 design with varied method signatures and templates, reciprocal cross-class calls, lineage-derived names, fresh per-build method bodies and final-artifact reachability verification.
+- Increase the default generated payload to 200 classes and 2,000 computation methods per selected variant. This comprises 192 ordinary classes and 8 disabled, non-exported Activities with 10 methods each. Runtime and helper classes are counted separately.
+- Diversify eligible owned DEX methods with semantically verified branch layouts and opaque control-flow alternatives, while retaining the existing similarity and coverage gates.
+- Keep explicit consumer `junkCode` counts unchanged. The new default changes configuration identity, so reviewed mapping and similarity baselines must be recaptured where required.
+
 # Android Hardening Gradle Plugin 1.5.8
 
 - Show the pinned baseline and both task lists on legacy task-name drift. Show the source path and both SHA-256 values on frozen-region drift, or the reason extraction failed.

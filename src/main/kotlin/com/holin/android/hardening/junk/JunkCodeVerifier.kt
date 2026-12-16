@@ -1,6 +1,7 @@
 package com.holin.android.hardening.junk
 
 import com.android.aapt.Resources
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -64,7 +65,7 @@ internal object JunkCodeVerifier {
                     val methods = definition.methods.associateBy { method ->
                         method.name + "(" + method.parameterTypes.joinToString("") + ")" + method.returnType
                     }
-                    val signatures = item.methods.map { "$it(I)I" } + "<init>()V" +
+                    val signatures = item.methods.map { it.name + it.descriptor } + "<init>()V" +
                         if (item.layout == null) emptyList() else listOf("onCreate(Landroid/os/Bundle;)V")
                     require(methods.keys == signatures.toSet() && methods.values.all { it.implementation != null }) {
                         "junkCode methods were removed or changed for ${item.name}"
@@ -120,12 +121,18 @@ internal object JunkCodeVerifier {
                     '.' !in declared -> "$packageName.$declared"
                     else -> declared
                 }
-                verifyCalls(runtime, inventory.classes, definitions, applicationName)
+                verifyCalls(runtime, inventory.classes, definitions, applicationName, inventory.generatorVersion)
             }
         }
     }
 
-    internal fun verifyCalls(runtime: JunkRuntime, classes: List<JunkClass>, definitions: Map<String, ClassDef>, application: String): Map<String, Any> {
+    internal fun verifyCalls(
+        runtime: JunkRuntime,
+        classes: List<JunkClass>,
+        definitions: Map<String, ClassDef>,
+        application: String,
+        generatorVersion: Int,
+    ): Map<String, Any> {
         runtime.validate(classes)
         fun definition(name: String) = requireNotNull(definitions["L${name.replace('.', '/')};"]) { "junkCode call class missing: $name" }
         fun method(name: String, member: String, parameters: List<String>, returns: String): Method =
@@ -152,14 +159,38 @@ internal object JunkCodeVerifier {
             "junkCode runtime entry lost its computation call"
         }
         runtime.groups.forEach { group ->
-            require(calls(method(group.name, "compute", listOf("I"), "I")) == group.targets.map { reference(it.owner, it.name, "(I)I") }) {
+            require(calls(method(group.name, "compute", listOf("I"), "I")) == group.targets.map { reference(it.owner, it.name, it.descriptor) }) {
                 "junkCode runtime call chain changed or lost methods: ${group.name}"
+            }
+        }
+        if (generatorVersion >= 3) {
+            // R8 may outline repeated arithmetic into shared helpers outside the inventory.
+            // Compare all calls into the generated classes, including unexpected dispatcher calls.
+            val generatedTypes = classes.mapTo(hashSetOf()) { definition(it.name).type }
+            runtime.groups.mapTo(generatedTypes) { definition(it.name).type }
+            classes.forEach { item ->
+                val methods = definition(item.name).methods.associateBy { it.name }
+                item.methods.forEach { caller ->
+                    val expected = runtime.links[caller]?.let { listOf(reference(it.owner, it.name, it.descriptor)) }.orEmpty()
+                    val body = methods.getValue(caller.name)
+                    val actual = calls(body).filter { it.substringBefore("->") in generatedTypes }
+                    require(AccessFlags.STATIC.isSet(body.accessFlags) && actual == expected) {
+                        "junkCode cross-class call changed: ${caller.owner}.${caller.name}"
+                    }
+                }
             }
         }
         val fields = definition(runtime.entryClass).fields.associateBy { it.name }
         require(fields["executed"]?.type == "Z" && fields["result"]?.type == "I") { "junkCode runtime execution state missing" }
-        return linkedMapOf("status" to "PASS", "applicationClass" to application, "entryClass" to runtime.entryClass,
-            "runtimeClasses" to runtime.groups.size, "reachableGeneratedMethods" to classes.sumOf { it.methods.size })
+        return linkedMapOf<String, Any>(
+            "status" to "PASS", "applicationClass" to application, "entryClass" to runtime.entryClass,
+            "runtimeClasses" to runtime.groups.size, "reachableGeneratedMethods" to classes.sumOf { it.methods.size },
+        ).apply {
+            if (generatorVersion >= 3) {
+                put("crossClassCalls", runtime.links.size)
+                put("signatureCount", classes.asSequence().flatMap { it.methods }.map { it.descriptor }.distinct().count())
+            }
+        }
     }
 
     private fun writeReport(artifact: Path, inventory: JunkCodeInventory, report: Path, kind: String, calls: Map<String, Any>?) {

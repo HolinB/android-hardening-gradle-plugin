@@ -8,7 +8,7 @@ import org.gradle.api.provider.Property
 open class JunkCodeSpec @Inject constructor(objects: ObjectFactory) {
     val enabled: Property<Boolean> = objects.property(Boolean::class.java).convention(true)
     val packageCount: Property<Int> = objects.property(Int::class.java).convention(4)
-    val classCount: Property<Int> = objects.property(Int::class.java).convention(100)
+    val classCount: Property<Int> = objects.property(Int::class.java).convention(192)
     val activityCount: Property<Int> = objects.property(Int::class.java).convention(8)
     val methodCountPerClass: Property<Int> = objects.property(Int::class.java).convention(10)
     val drawableCount: Property<Int> = objects.property(Int::class.java).convention(40)

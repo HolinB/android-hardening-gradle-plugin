@@ -30,12 +30,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public final class HardeningLauncher {
-    private static final String VERSION = "1.5.8";
+    private static final String VERSION = "1.5.9";
     private static final String ARCHIVE_NAME = "hardening-gradle-plugin-" + VERSION + "-portable-maven.zip";
     private static final String RELEASE_URL =
         "https://github.com/HolinB/android-hardening-gradle-plugin/releases/download/v" + VERSION + "/" + ARCHIVE_NAME;
     private static final String RELEASE_SHA256 =
-        "31e1f9ea2786fc8f5f1ad97562b7e20d667edb788b092ae01d9ca2ebbfaf3ace";
+        "b67f69b3e29aa753061f9154d3e1f9e7450f658acb259b749321dce1e44f0180";
     private static final String MARKER =
         "repository/com/holin/android/hardening/hardening-gradle-plugin/" + VERSION + "/" +
             "hardening-gradle-plugin-" + VERSION + ".jar";

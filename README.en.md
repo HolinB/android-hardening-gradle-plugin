@@ -1,16 +1,17 @@
-# Android Hardening Gradle Plugin 1.5.8
+# Android Hardening Gradle Plugin 1.5.9
 
-Version 1.5.8 improves legacy plugin audits after a flavor rename. `generateHardeningLegacyBaselineCandidate<Variant>` measures task names and frozen configuration hashes, then writes `candidate.json` and a field-by-field diff for review. Builds continue to audit against the baseline pinned by the application.
+Version 1.5.9 raises the v3 junk-code defaults to 200 payload classes and 2,000 computation methods, with expanded method templates, cross-class calls, and owned DEX structure randomization. It also includes the legacy plugin audit improvements from 1.5.8.
 
-Selected hardening builds now generate isolated junk payload by default: 100 ordinary classes,
-eight disabled, non-exported Activities, ten generated methods per class, layouts and 40 each
-of drawables and strings. Configure or disable it with `androidHardening.junkCode`.
+Selected hardening builds now generate isolated junk payload by default: 192 ordinary classes,
+eight disabled, non-exported Activities, 200 payload classes total, and ten generated methods
+per class for 2,000 computation methods, plus layouts and 40 each of drawables and strings.
+Configure or disable it with `androidHardening.junkCode`.
 Application construction calls every generated computation method once per application
 classloader, normally once per app process. Exact R8 keep rules remain in place;
 the defaults add one runtime dispatcher class. Startup cost grows with the configured counts.
 Ordinary builds remain outside this wiring. See [generation and artifact verification](docs/junk-code-generation.md).
 
-[Chinese](README.md) | [Changelog](CHANGELOG.md) | [1.5.8 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_8_ZH.md) | [Artifact hashes and verification (Chinese)](docs/RELEASE_1_5_8_VERIFICATION.md) | [Controlled transformations](docs/controlled-transformations.md) | [Runtime resource protection](docs/runtime-content-protection.md)
+[Chinese](README.md) | [Changelog](CHANGELOG.md) | [1.5.9 upgrade guide (Chinese)](docs/PLUGIN_GUIDE_1_5_9_ZH.md) | [Artifact hashes and verification (Chinese)](docs/RELEASE_1_5_9_VERIFICATION.md) | [Controlled transformations](docs/controlled-transformations.md) | [Runtime resource protection](docs/runtime-content-protection.md)
 
 `com.holin.android.hardening` is a local binary Gradle plugin for Android application variants. Within explicitly
 selected variants and explicitly declared code/resource ownership, it reuses R8 mappings, assigns stable owned names,
@@ -43,7 +44,7 @@ The portable ZIP does not bundle AGP or the Kotlin plugin/runtime; the consumer 
 It does contain the Hardening implementation and marker, fixed runtime closure, `LICENSE`, `NOTICE`,
 `THIRD_PARTY_LICENSES.txt`, `verification-metadata.xml`, and `SHA256SUMS`.
 
-## Build and verify 1.5.8 from source
+## Build and verify 1.5.9 from source
 
 Run the following command in the plugin checkout. `verifyPortableHardeningPlugin` builds the portable Maven ZIP and verifies its contents.
 
@@ -51,22 +52,22 @@ Run the following command in the plugin checkout. `verifyPortableHardeningPlugin
 ./gradlew verifyPortableHardeningPlugin
 ```
 
-Copy the ZIP and its `.sha256` file from `build/distributions/` into the consumer project root. Run these commands there and compare the outer hash with the [recorded artifact hash](docs/RELEASE_1_5_8_VERIFICATION.md).
+Copy the ZIP and its `.sha256` file from `build/distributions/` into the consumer project root. Run these commands there and compare the outer hash with the [recorded artifact hash](docs/RELEASE_1_5_9_VERIFICATION.md).
 
 ```shell
-shasum -a 256 -c hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256
-mkdir -p .local/hardening-1.5.8
-unzip -q hardening-gradle-plugin-1.5.8-portable-maven.zip -d .local/hardening-1.5.8
-(cd .local/hardening-1.5.8 && shasum -a 256 -c SHA256SUMS)
+shasum -a 256 -c hardening-gradle-plugin-1.5.9-portable-maven.zip.sha256
+mkdir -p .local/hardening-1.5.9
+unzip -q hardening-gradle-plugin-1.5.9-portable-maven.zip -d .local/hardening-1.5.9
+(cd .local/hardening-1.5.9 && shasum -a 256 -c SHA256SUMS)
 ```
 
-On Linux, use `sha256sum -c hardening-gradle-plugin-1.5.8-portable-maven.zip.sha256` for the outer ZIP and
+On Linux, use `sha256sum -c hardening-gradle-plugin-1.5.9-portable-maven.zip.sha256` for the outer ZIP and
 `sha256sum -c SHA256SUMS` for the extracted content. In PowerShell, compare
-`Get-FileHash .\hardening-gradle-plugin-1.5.8-portable-maven.zip -Algorithm SHA256` with the recorded ZIP hash. When Gradle
+`Get-FileHash .\hardening-gradle-plugin-1.5.9-portable-maven.zip -Algorithm SHA256` with the recorded ZIP hash. When Gradle
 dependency verification is enabled, review and place the ZIP's `verification-metadata.xml` at
 `gradle/verification-metadata.xml` in the consumer.
 
-When upgrading from 1.5.4, keep `hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256` with its original ZIP. Extract the new package into `.local/hardening-1.5.8` and update both the consumer plugin version and its repository path.
+When upgrading from 1.5.4, keep `hardening-gradle-plugin-1.5.4-portable-maven.zip.sha256` with its original ZIP. Extract the new package into `.local/hardening-1.5.9` and update both the consumer plugin version and its repository path.
 
 ## CI and Release boundary
 
@@ -83,7 +84,7 @@ Both workflows use read-only repository permissions and keep their archives on t
 The launcher requires `--project-dir`, a `--` separator, and at least one argument for the consumer Wrapper. It validates
 JDK/Wrapper/SDK prerequisites, downloads and checks the ZIP against the pinned Release SHA-256 and internal
 `SHA256SUMS`, atomically installs a versioned cache, and injects
-`-PhardeningPluginRepo=<cache>/1.5.8/repository`. When download is unavailable and it runs from this source repository,
+`-PhardeningPluginRepo=<cache>/1.5.9/repository`. When download is unavailable and it runs from this source repository,
 it can fall back to the local `packagePortableHardeningPlugin` task.
 
 POSIX:
@@ -145,7 +146,7 @@ pluginManagement {
 plugins {
     id("com.android.application") version "8.13.2" apply false
     id("org.jetbrains.kotlin.android") version "2.3.0" apply false
-    id("com.holin.android.hardening") version "1.5.8" apply false
+    id("com.holin.android.hardening") version "1.5.9" apply false
 }
 ```
 
@@ -161,7 +162,7 @@ plugins {
 Direct invocation:
 
 ```shell
-./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.9/repository \
   :mobile:bundleDemoQaHardening
 ```
 
@@ -170,13 +171,13 @@ review and capture a genuine legacy-plugin baseline. The neutral `com.example.le
 used for a production build. Run these commands separately so ordinary and hardened artifacts are not conflated:
 
 ```shell
-./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.9/repository \
   -PandroidHardening=false :mobile:bundleDemoQa
-./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.9/repository \
   :mobile:bundleDemoQaHardening
-./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.9/repository \
   -PandroidHardening=true :mobile:captureHardeningBaselineDemoQa
-./gradlew -PhardeningPluginRepo=.local/hardening-1.5.8/repository \
+./gradlew -PhardeningPluginRepo=.local/hardening-1.5.9/repository \
   -PandroidHardening=true :mobile:compareHardeningDemoQa
 ```
 
