@@ -9,7 +9,7 @@
 配置、启动开销、复现行为和最终调用链核验见
 [垃圾代码生成说明](docs/junk-code-generation.md)。
 
-[English](README.en.md) | [更新日志](CHANGELOG.md) | [1.5.9 升级说明](docs/PLUGIN_GUIDE_1_5_9_ZH.md) | [产物摘要与验证记录](docs/RELEASE_1_5_9_VERIFICATION.md) | [受控转换](docs/controlled-transformations.md) | [运行时资源保护](docs/runtime-content-protection.md)
+[English](README.en.md) | [1.5.9 完整中文使用手册](docs/PLUGIN_MANUAL_1_5_9_ZH.md) | [更新日志](CHANGELOG.md) | [1.5.9 升级说明](docs/PLUGIN_GUIDE_1_5_9_ZH.md) | [产物摘要与验证记录](docs/RELEASE_1_5_9_VERIFICATION.md) | [受控转换](docs/controlled-transformations.md) | [运行时资源保护](docs/runtime-content-protection.md)
 
 `com.holin.android.hardening` 是一个面向 Android Application Variant 的本地二进制 Gradle 插件。它在显式授权的
 Variant 和显式声明的代码/资源所有权范围内，复用 R8 映射、稳定化自有名称、审计外部契约、改写并重新签名 AAB，
